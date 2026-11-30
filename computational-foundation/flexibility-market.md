@@ -1,6 +1,6 @@
 # GSY DEX Flexibility Market: Computational Foundation
 
-This page specifies the computational foundation of the GSY DEX v.2 flexibility markets. It is released under the AGPL v.3 licence and covers:
+This page specifies the computational foundation for the GSY DEX v.2 flexibility market operation. It is released as part of the GSY DEX v.2 under the [AGPL v.3 licence](https://github.com/gridsingularity/gsy-decentralized-exchange/blob/GSYDEXv2/LICENSE) and covers:
 
 1. the AC power flow model and its Newton-Raphson solution,
 2. the network sensitivity coefficients,
