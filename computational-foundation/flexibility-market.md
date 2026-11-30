@@ -184,7 +184,10 @@ flowchart LR
 **2. Available flexibility.** Two LPs with the constraints of (10) give the maximum upward and downward flexibility the community can deliver at the PCC without violating any internal limit:
 
 ```math
-\bar{F}_{PCC}^{up} = \max \left[ -e_{PCC}^{T} S_{P}^{PF} A \left( flx^{up} - flx^{dn} \right) \right], \qquad \bar{F}_{PCC}^{dn} = \max \left[ e_{PCC}^{T} S_{P}^{PF} A \left( flx^{up} - flx^{dn} \right) \right] \qquad (14)
+\begin{aligned}
+\bar{F}_{PCC}^{up} &= \max \; e_{PCC}^{T} \cdot S_{P}^{PF} \cdot A \cdot ( flx^{dn} - flx^{up} ) \\
+\bar{F}_{PCC}^{dn} &= \max \; e_{PCC}^{T} \cdot S_{P}^{PF} \cdot A \cdot ( flx^{up} - flx^{dn} )
+\end{aligned} \qquad (14)
 ```
 
 The community offer is priced at no less than its incremental cost $\Delta C = C_{ext}^{\ast} - C_{int}^{\ast}$, where $C_{ext}^{\ast}$ is the cost of (10) with the PCC delivery constraint (15) for a given volume. This is the reserve price, to which the community manager may add a margin.
