@@ -2377,11 +2377,13 @@ dependencies = [
  "primitives",
  "rand 0.8.7",
  "reqwest",
+ "serde",
  "serde_json",
  "tempfile",
  "tokio",
  "tracing",
  "uuid 1.26.0",
+ "wiremock",
 ]
 
 [[package]]
@@ -4230,10 +4232,12 @@ dependencies = [
  "blake2",
  "bson",
  "chrono",
+ "ethers",
  "futures",
  "hex",
  "once_cell",
  "reqwest",
+ "ring 0.17.14",
  "serde",
  "serde_json",
  "thiserror 2.0.19",

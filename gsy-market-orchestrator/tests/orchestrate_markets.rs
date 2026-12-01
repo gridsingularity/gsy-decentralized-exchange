@@ -40,6 +40,7 @@ struct MockChainClient {
     batches: Arc<Mutex<Vec<Vec<NewMarket>>>>,
     /// Zero-based index of the create_markets call that fails.
     failing_call: Option<usize>,
+    lost_receipt: Option<usize>,
     calls: Arc<Mutex<usize>>,
     /// Simulates a malformed response on the selected zero-based lookup call.
     malformed_lookup: Option<(usize, isize)>,
@@ -138,6 +139,9 @@ impl MarketChainClient for MockChainClient {
             .lock()
             .expect("batches lock poisoned")
             .push(new_markets);
+        if self.lost_receipt == Some(call) {
+            anyhow::bail!("receipt unavailable");
+        }
         Ok(())
     }
 }
@@ -655,6 +659,38 @@ async fn retries_markets_whose_transaction_failed() {
 
     assert_market_records(&client.created(), &expected);
     assert_eq!(&client.created()[..4], first_batch.as_slice());
+}
+
+#[tokio::test]
+async fn restart_after_lost_receipt_creates_only_missing_markets_still_in_the_window() {
+    let config = Config {
+        market_creation_batch_size: 4,
+        ..test_config(1)
+    };
+    let communities = [community()];
+    let first = MockChainClient {
+        lost_receipt: Some(0),
+        ..Default::default()
+    };
+    assert!(orchestrate_markets_at(&config, &first, &communities, NOW)
+        .await
+        .is_err());
+    let committed = first.existing_markets.lock().unwrap().clone();
+    assert_eq!(committed.len(), 4);
+    let restarted = MockChainClient::with_existing(first.created());
+    let later = NOW + GLOBAL_CONSTANTS.time_slot_sec;
+    orchestrate_markets_at(&config, &restarted, &communities, later)
+        .await
+        .unwrap();
+    let new = restarted.created();
+    assert!(!new.is_empty());
+    assert!(new
+        .iter()
+        .all(|m| m.closing_time > later && !committed.contains_key(&market_tuple(m))));
+    let on_chain = restarted.existing_markets.lock().unwrap();
+    assert!(committed
+        .iter()
+        .all(|(key, id)| on_chain.get(key) == Some(id)));
 }
 
 #[tokio::test]

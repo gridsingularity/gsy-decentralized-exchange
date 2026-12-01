@@ -1,7 +1,7 @@
 use ethers::{prelude::*, utils::Anvil};
 use ethers_solc::{artifacts::Severity, Project, ProjectPathsConfig};
 use gsy_matching_engine::connectors::evm_connector::{
-    send_submit_matches_transaction, ClearingResult, MarketMatches,
+    ClearingResult, MarketMatches, MatchSubmitter,
 };
 use gsy_matching_engine::models::{BidOfferMatch, MatchType, Order};
 use primitives::db_api_schema::orders::{
@@ -13,6 +13,51 @@ use primitives::utils::{
 };
 use std::{collections::HashMap, fs::File, io::Write, sync::Arc};
 use tempfile::TempDir;
+#[path = "../../primitives/tests/support/recovery.rs"]
+mod recovery;
+
+#[tokio::test]
+async fn pay_as_bid_retries_unavailable_book_without_waiting_for_new_blocks() {
+    use gsy_matching_engine::{algorithms::PayAsClearPricing, connectors::evm_subscribe};
+    use primitives::{matching::ClearingSchedule, MatchingAlgorithm};
+    use tokio::time::Duration;
+    use wiremock::{
+        matchers::{method, path},
+        Mock, MockServer, ResponseTemplate,
+    };
+
+    let anvil = Anvil::new().spawn();
+    let server = MockServer::start().await;
+    recovery::mount_journal(&server, "matcher", false).await;
+    Mock::given(method("GET"))
+        .and(path("/orders"))
+        .respond_with(ResponseTemplate::new(503))
+        .up_to_n_times(1)
+        .expect(1)
+        .mount(&server)
+        .await;
+    Mock::given(method("GET"))
+        .and(path("/orders"))
+        .respond_with(ResponseTemplate::new(200).set_body_json(serde_json::json!([])))
+        .with_priority(10)
+        .expect(1)
+        .mount(&server)
+        .await;
+    let url = format!("{}/orders", server.uri());
+    let matcher = tokio::spawn(evm_subscribe(
+        url,
+        anvil.ws_endpoint(),
+        format!("{:x}", Address::zero()),
+        format!("{:x}", anvil.keys()[0].to_bytes()),
+        MatchingAlgorithm::PayAsBid,
+        PayAsClearPricing::default(),
+        ClearingSchedule::default(),
+    ));
+    tokio::time::sleep(Duration::from_secs(6)).await;
+    assert!(!matcher.is_finished());
+    server.verify().await;
+    matcher.abort();
+}
 
 abigen!(
     MockTradeMatching,
@@ -29,6 +74,132 @@ abigen!(
         function matchTypes(uint256 index) external view returns (uint8)
     ]"#
 );
+
+#[tokio::test]
+async fn shared_wallet_nonce_collision_preserves_the_original_intent() {
+    use primitives::recovery::transaction::{Progress, SignedTransaction};
+    let node = Anvil::new().spawn();
+    let wallet: LocalWallet = node.keys()[0].clone().into();
+    let client = SignerMiddleware::new(
+        Provider::<Ws>::connect(node.ws_endpoint()).await.unwrap(),
+        wallet.with_chain_id(node.chain_id()),
+    );
+    let recipient = node.addresses()[1];
+    let before = client.get_balance(recipient, None).await.unwrap();
+    let signed = SignedTransaction::prepare(&client, TransactionRequest::pay(recipient, 7).into())
+        .await
+        .unwrap();
+    client
+        .send_transaction(TransactionRequest::pay(recipient, 1), None)
+        .await
+        .unwrap()
+        .await
+        .unwrap()
+        .unwrap();
+    let Progress::Displaced(replacement) = signed.reconcile(&client).await.unwrap() else { panic!("expected displaced nonce") };
+    assert_eq!(
+        client.get_balance(recipient, None).await.unwrap(),
+        before + 1
+    );
+    let saved = serde_json::to_string(&replacement).unwrap();
+    for _ in 0..2 {
+        let recovered: SignedTransaction = serde_json::from_str(&saved).unwrap();
+        let Progress::Mined(receipt) = recovered.reconcile(&client).await.unwrap() else { panic!("expected receipt") };
+        assert_eq!(receipt.transaction_hash, replacement.hash());
+    }
+    assert_eq!(
+        client.get_balance(recipient, None).await.unwrap(),
+        before + 8
+    );
+}
+
+#[tokio::test]
+async fn restart_catches_up_an_open_clearing_once_and_retires_closed_windows() {
+    use gsy_matching_engine::{algorithms::PayAsClearPricing, connectors::evm_subscribe};
+    use primitives::{
+        matching::{current_unix_time, ClearingSchedule},
+        offchain_storage::{OffchainStorageClient, OffchainStorageTransport},
+        recovery::Journal,
+        MatchingAlgorithm,
+    };
+    use serde_json::{json, Value};
+    use tokio::time::{sleep, timeout, Duration};
+    use wiremock::{
+        matchers::{method, path},
+        Mock, MockServer, ResponseTemplate,
+    };
+    let node = Anvil::new().spawn();
+    let server = MockServer::start().await;
+    recovery::mount_journal(&server, "matcher", false).await;
+    Mock::given(method("GET"))
+        .and(path("/orders"))
+        .respond_with(ResponseTemplate::new(200).set_body_json(json!([])))
+        .mount(&server)
+        .await;
+    let contract = Address::zero();
+    let journal = Journal::new(
+        OffchainStorageClient::new(
+            OffchainStorageTransport::Http,
+            server.uri(),
+            "UNUSED",
+            "matcher",
+        ),
+        format!(
+            "matches:{}:{contract:x}:{:x}",
+            node.chain_id(),
+            node.addresses()[0]
+        ),
+    )
+    .unwrap();
+    let now = current_unix_time();
+    let window =
+        |close| json!({"opening_time":now-300,"closing_time":close,"checked_until":now-300});
+    journal
+        .write(
+            0,
+            Some(
+                &json!({"markets":{"open":window(now+300),"closed":window(now-50)},"pending":null}),
+            ),
+        )
+        .await
+        .unwrap();
+    let start = || {
+        tokio::spawn(evm_subscribe(
+            format!("{}/orders", server.uri()),
+            node.ws_endpoint(),
+            format!("{contract:x}"),
+            format!("{:x}", node.keys()[0].to_bytes()),
+            MatchingAlgorithm::PayAsClear,
+            PayAsClearPricing::default(),
+            ClearingSchedule {
+                clearings_per_market: 4,
+                final_clearing_lead_seconds: 20,
+            },
+        ))
+    };
+    let first = start();
+    let revision = timeout(Duration::from_secs(10), async {
+        loop {
+            let (revision, state) = journal.read::<Value>().await.unwrap();
+            let windows = &state.unwrap()["markets"];
+            if windows.get("closed").is_none()
+                && windows["open"]["checked_until"].as_u64().unwrap() >= now
+            {
+                break revision;
+            }
+            sleep(Duration::from_millis(20)).await;
+        }
+    })
+    .await
+    .unwrap();
+    first.abort();
+    let _ = first.await;
+    let restarted = start();
+    sleep(Duration::from_secs(2)).await;
+    assert!(!restarted.is_finished());
+    assert_eq!(journal.read::<Value>().await.unwrap().0, revision);
+    restarted.abort();
+}
 
 #[tokio::test]
 async fn test_submit_matches_sends_matches_to_trade_matching_contract() {
@@ -340,15 +511,43 @@ async fn test_submit_matches_sends_matches_to_trade_matching_contract() {
     lookup.insert(ask_order_id, ask_db);
     lookup.insert(second_offer_id, second_offer_db);
 
-    send_submit_matches_transaction(
-        &ws_endpoint,
-        &format!("{:?}", contract_address),
-        "0xac0974bec39a17e36ba4a6b4d238ff944bacb478cbed5efcae784d7bf4f2ff80",
-        market_matches,
-        lookup,
-    )
-    .await
-    .unwrap();
+    let server = wiremock::MockServer::start().await;
+    recovery::mount_journal(&server, "matcher", true).await;
+    let address = format!("{contract_address:?}");
+    let key = format!("{:x}", anvil.keys()[0].to_bytes());
+    let connect = || {
+        MatchSubmitter::connect(
+            client.provider().clone(),
+            &address,
+            &key,
+            primitives::offchain_storage::OffchainStorageClient::new(
+                primitives::offchain_storage::OffchainStorageTransport::Http,
+                server.uri(),
+                "UNUSED",
+                "matcher",
+            ),
+        )
+    };
+    let mut initial = connect().await.unwrap();
+    let nonce_before = client
+        .get_transaction_count(client.address(), None)
+        .await
+        .unwrap();
+    assert!(initial
+        .submit(market_matches, lookup, HashMap::new())
+        .await
+        .is_err());
+    // First restart mines the stored transaction, then loses the checkpoint.
+    assert!(connect().await.is_err());
+    // Second restart observes the same receipt without signing another transaction.
+    connect().await.unwrap();
+    assert_eq!(
+        client
+            .get_transaction_count(client.address(), None)
+            .await
+            .unwrap(),
+        nonce_before + 1
+    );
 
     let mock_contract = MockTradeMatching::new(contract_address, client.clone());
     assert_eq!(

@@ -64,6 +64,22 @@ impl TimeslotScheduler {
         self.expired_timeslot_at(Utc::now())
     }
 
+    /// Rotate through overdue slots; one failing slot must not starve the rest.
+    pub fn next_overdue_slot(
+        slots: &[u64],
+        expired_through: u64,
+        previous: Option<u64>,
+    ) -> Option<u64> {
+        let due = slots
+            .iter()
+            .copied()
+            .filter(|slot| *slot <= expired_through);
+        due.clone()
+            .filter(|slot| previous.is_none_or(|last| *slot > last))
+            .min()
+            .or_else(|| due.min())
+    }
+
     /// The slot whose grace period ended most recently, to be finalized: it is no
     /// longer selected for retries, and its delivery ended at least one grace period
     /// ago by the wall clock. The second condition matters for a negative execution

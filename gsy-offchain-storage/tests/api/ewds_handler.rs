@@ -85,7 +85,7 @@ async fn captured_envelope(server: &MockServer) -> serde_json::Value {
 }
 
 /// Parse the single captured POST body into the response envelope's data array.
-async fn captured_data(server: &MockServer) -> Vec<serde_json::Value> {
+pub(super) async fn captured_data(server: &MockServer) -> Vec<serde_json::Value> {
     let envelope = captured_envelope(server).await;
     assert_eq!(envelope["success"], json!(true));
     envelope["data"].as_array().unwrap().clone()

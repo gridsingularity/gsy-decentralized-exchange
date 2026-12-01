@@ -302,6 +302,53 @@ impl OffchainStorageClient {
         }
     }
 
+    pub async fn recovery_sync(
+        &self,
+        credential: &crate::recovery::Credential,
+        scope: &str,
+        update: Option<crate::recovery::Update>,
+    ) -> Result<crate::recovery::Entry> {
+        use crate::recovery::{Command, Entry, Packet};
+        let request = credential.seal(
+            &Command {
+                issued_at: Utc::now().timestamp(),
+                scope: scope.into(),
+                update: update.clone(),
+            },
+            None,
+        )?;
+        let reply: Packet = match self.transport {
+            OffchainStorageTransport::Http => {
+                self.http_client
+                    .post(self.endpoint_url("recovery"))
+                    .json(&request)
+                    .timeout(std::time::Duration::from_secs(60))
+                    .send()
+                    .await?
+                    .error_for_status()?
+                    .json()
+                    .await?
+            }
+            OffchainStorageTransport::Ewds => {
+                let mut replies: Vec<Packet> = self
+                    .ewds_client()
+                    .query(EwdsOperation::RecoverySync, serde_json::to_value(&request)?)
+                    .await?;
+                anyhow::ensure!(replies.len() == 1, "Expected one recovery reply");
+                replies.pop().unwrap()
+            }
+        };
+        let entry: Entry = credential.open(&reply, Some(&request.nonce))?;
+        if let Some(update) = update {
+            anyhow::ensure!(
+                Some(entry.revision) == update.expected.checked_add(1)
+                    && entry.value == update.value,
+                "Recovery revision conflict; reload before retrying"
+            );
+        }
+        Ok(entry)
+    }
+
     pub async fn fetch_clearing_results(
         &self,
         market_id: &str,
@@ -341,8 +388,50 @@ impl OffchainStorageClient {
         start_time: Option<DateTime<Utc>>,
         end_time: Option<DateTime<Utc>>,
     ) -> Result<Vec<DbTradeSchema>> {
+        self.query_trades(market_id, start_time, end_time, false)
+            .await
+    }
+
+    pub async fn fetch_indexed_trades(
+        &self,
+        start: DateTime<Utc>,
+        end: DateTime<Utc>,
+    ) -> Result<Vec<DbTradeSchema>> {
+        self.query_trades(None, Some(start), Some(end), true).await
+    }
+
+    pub async fn pending_verification_slots(&self) -> Result<Vec<u64>> {
+        let markets: Vec<EwdsMarketDto> = self
+            .query_records(
+                EwdsOperation::MarketsQuery,
+                serde_json::json!({"verificationPending": true}),
+                "markets",
+                &[("verification_pending", "true".into())],
+            )
+            .await?;
+        markets
+            .into_iter()
+            .map(|market| {
+                crate::utils::datetime_to_epoch(
+                    &MarketSchema::try_from(market)?.delivery_start_time,
+                )
+            })
+            .collect()
+    }
+
+    async fn query_trades(
+        &self,
+        market_id: Option<&str>,
+        start_time: Option<DateTime<Utc>>,
+        end_time: Option<DateTime<Utc>>,
+        chain_only: bool,
+    ) -> Result<Vec<DbTradeSchema>> {
         let mut ewds_payload = serde_json::Map::new();
         let mut http_query = Vec::new();
+        if chain_only {
+            ewds_payload.insert("chainOnly".into(), true.into());
+            http_query.push(("chain_only", "true".into()));
+        }
         if let Some(market_id) = market_id {
             ewds_payload.insert("marketId".to_string(), market_id.into());
             http_query.push(("market_id", market_id.to_string()));

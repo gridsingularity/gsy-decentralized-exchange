@@ -1,4 +1,6 @@
 mod common;
+#[path = "../../primitives/tests/support/recovery.rs"]
+mod recovery;
 
 use common::compile_and_deploy_contract;
 use ethers::{prelude::*, utils::Anvil, utils::AnvilInstance};
@@ -1417,6 +1419,9 @@ async fn subscriber_places_submissions_but_not_status_notifications_from_the_eve
     let chain = deploy_mock_order_registry().await;
     let id_service = mock_id_service().await;
     let gateway = MockServer::start().await;
+    recovery::mount_journal(&id_service, "community-client", false).await;
+    let mut invalid_offer = offer();
+    invalid_offer["marketId"] = json!(CLOSED_MARKET);
     // A Submitted notification looks like a valid submission except for its event type.
     // Place it first so an incorrect dispatch would submit the offer before the real bid.
     let notification = EwdsEventEnvelope {
@@ -1435,9 +1440,10 @@ async fn subscriber_places_submissions_but_not_status_notifications_from_the_eve
             },
             {
                 "topicName": "order",
-                "payload": serde_json::to_string(&event("event-1", vec![bid()])).unwrap(),
+                "payload": serde_json::to_string(&event("event-1", vec![bid(), invalid_offer])).unwrap(),
             },
         ])))
+        .up_to_n_times(1)
         .mount(&gateway)
         .await;
     Mock::given(method("GET"))
@@ -1466,18 +1472,85 @@ async fn subscriber_places_submissions_but_not_status_notifications_from_the_eve
     );
     std::env::set_var("COMMUNITY_CLIENT_PRIVATE_KEY", TEST_PRIVATE_KEY);
 
+    Mock::given(method("POST"))
+        .and(path("/api/v2/messages"))
+        .respond_with(
+            ResponseTemplate::new(200)
+                .set_body_json(json!({"recipients":{"sent":1,"failed":1,"total":2}})),
+        )
+        .up_to_n_times(1)
+        .mount(&gateway)
+        .await;
+    Mock::given(method("POST"))
+        .and(path("/api/v2/messages"))
+        .respond_with(
+            ResponseTemplate::new(200)
+                .set_body_json(json!({"recipients":{"sent":2,"failed":0,"total":2}})),
+        )
+        .with_priority(10)
+        .mount(&gateway)
+        .await;
     let subscriber = tokio::spawn(start_order_event_subscriber());
-    let mut orders = Vec::new();
-    for _ in 0..100 {
-        orders = placed_orders(&chain).await;
-        if !orders.is_empty() {
-            break;
-        }
-        tokio::time::sleep(Duration::from_millis(100)).await;
-    }
+    let gateway_ref = &gateway;
+    let wait_rejection = |count: usize| async move {
+        tokio::time::timeout(Duration::from_secs(30), async {
+            loop {
+                let events: Vec<EwdsEventEnvelope<Vec<EwdsOrderDto>>> = gateway_ref
+                    .received_requests()
+                    .await
+                    .unwrap()
+                    .iter()
+                    .filter(|r| r.method == wiremock::http::Method::POST)
+                    .map(|r| {
+                        serde_json::from_str(&r.body_json::<EwdsSendMessageDto>().unwrap().payload)
+                            .unwrap()
+                    })
+                    .collect();
+                if events.len() >= count {
+                    break events;
+                }
+                tokio::time::sleep(Duration::from_millis(10)).await;
+            }
+        })
+        .await
+        .unwrap()
+    };
+    let first = wait_rejection(1).await;
     subscriber.abort();
-
-    let order_ids = orders
+    let _ = subscriber.await;
+    // Nothing is redelivered on the input channel. Recover the incomplete publication.
+    let restarted = tokio::spawn(start_order_event_subscriber());
+    let retried = wait_rejection(2).await;
+    assert_eq!(first[0].event_id, retried[1].event_id);
+    assert_eq!(
+        retried[1].data[0].reject_reason.as_deref(),
+        Some("MarketClosed")
+    );
+    tokio::time::timeout(Duration::from_secs(10), async {
+        loop {
+            let requests = id_service.received_requests().await.unwrap();
+            let key = primitives::recovery::Credential::from_env().unwrap();
+            if requests
+                .iter()
+                .filter(|r| r.url.path() == "/recovery")
+                .any(|r| {
+                    let p: primitives::recovery::Packet = r.body_json().unwrap();
+                    let cmd: primitives::recovery::Command = key.open(&p, None).unwrap();
+                    cmd.scope.starts_with("orders:")
+                        && cmd
+                            .update
+                            .is_some_and(|u| u.expected > 0 && u.value.is_none())
+                })
+            {
+                break;
+            }
+            tokio::time::sleep(Duration::from_millis(20)).await;
+        }
+    })
+    .await
+    .unwrap();
+    restarted.abort();
+    let order_ids = placed_orders(&chain).await
         .into_iter()
         .map(|order| order.order_id)
         .collect::<Vec<_>>();

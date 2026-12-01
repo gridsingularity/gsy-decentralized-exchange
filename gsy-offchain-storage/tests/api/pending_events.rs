@@ -1,3 +1,4 @@
+use crate::ewds_handler::{mock_gateway, test_config};
 use crate::helpers::{init_app, stop_app, ts, TestApp};
 use ethers::{
     abi::{encode, Token},
@@ -8,11 +9,14 @@ use gsy_ethers_listener::{
     PenaltyRecordedFilter, TradeMatchedFilter,
 };
 use gsy_offchain_storage::evm_handler::OffchainStorageEvmHandler;
+use gsy_offchain_storage::ewds_event_handler::EwdsEventPublisher;
 use mongodb::bson::{doc, Document};
+use primitives::ewds::dto::EwdsSendMessageDto;
 use primitives::{
     db_api_schema::{orders::OrderStatus, trades::TradeStatus},
     utils::{bytes16_to_uuid_string, derive_onchain_id, hex_to_bytes16},
 };
+use wiremock::{matchers::method, Mock, ResponseTemplate};
 
 const STREAM: &str = "test-chain-and-contracts";
 
@@ -95,6 +99,147 @@ async fn pending(app: &TestApp) -> u64 {
         .count_documents(doc! {})
         .await
         .unwrap()
+}
+
+#[tokio::test]
+async fn restart_delivers_immutable_snapshots_in_order_without_reenqueuing_replayed_logs() {
+    let app = init_app().await;
+    let gateway = mock_gateway().await;
+    let config = test_config(gateway.uri());
+    let publisher = EwdsEventPublisher::new(app.db_wrapper.clone(), config);
+    let first = OffchainStorageEvmHandler {
+        event_publisher: Some(publisher.clone()),
+        ..handler(&app)
+    };
+    let placement = placed(1, 1, 10, "owner", None, true);
+    first.start_block(STREAM, 1).await.unwrap();
+    first.handle_event(placement.clone()).await.unwrap();
+    first.finish_block(STREAM, 901).await.unwrap(); // Unresolved identity, no notification yet.
+    assert!(!publisher.deliver_next().await.unwrap());
+    register(&app, "owner").await;
+    first
+        .handle_event(event(
+            2,
+            OrderCancelledFilter::signature(),
+            &[crate::helpers::entity_bytes(1)],
+            vec![],
+        ))
+        .await
+        .unwrap();
+    first.finish_block(STREAM, 902).await.unwrap();
+    // Crash before the checkpoint: the replay must not replace the first snapshot with Cancelled.
+    first.handle_event(placement.clone()).await.unwrap();
+    first.finish_block(STREAM, 902).await.unwrap();
+    first.checkpoint(STREAM, 3).await.unwrap();
+    assert_eq!(first.start_block(STREAM, 99).await.unwrap(), 3);
+    assert!(gateway.received_requests().await.unwrap().is_empty());
+
+    gateway.reset().await;
+    Mock::given(method("POST"))
+        .respond_with(
+            ResponseTemplate::new(200)
+                .set_body_json(serde_json::json!({"recipients":{"sent":1,"failed":1,"total":2}})),
+        )
+        .mount(&gateway)
+        .await;
+    assert!(publisher.deliver_next().await.is_err());
+    let first_attempt = gateway.received_requests().await.unwrap()[0].body.clone();
+    let healthy = mock_gateway().await;
+    let restarted = EwdsEventPublisher::new(app.db_wrapper.clone(), test_config(healthy.uri()));
+    assert!(restarted.deliver_next().await.unwrap());
+    assert!(restarted.deliver_next().await.unwrap());
+    first.handle_event(placement).await.unwrap(); // Even replay after delivery is a no-op.
+    first.finish_block(STREAM, 902).await.unwrap();
+    assert!(!restarted.deliver_next().await.unwrap());
+    let requests = healthy.received_requests().await.unwrap();
+    assert_eq!(requests.len(), 2);
+    assert_eq!(requests[0].body, first_attempt);
+    for (request, status) in requests.iter().zip(["submitted", "cancelled"]) {
+        let message: EwdsSendMessageDto = serde_json::from_slice(&request.body).unwrap();
+        let event: serde_json::Value = serde_json::from_str(&message.payload).unwrap();
+        assert_eq!(event["eventId"], message.transaction_id);
+        assert_eq!(event["data"][0]["orderStatus"], status);
+    }
+    stop_app(app).await;
+}
+
+#[tokio::test]
+async fn restart_recovers_expiry_when_no_submitted_orders_remain() {
+    let app = init_app().await;
+    register(&app, "owner").await;
+    let quiet = handler(&app);
+    quiet
+        .handle_event(placed(1, 1, 10, "owner", None, true))
+        .await
+        .unwrap();
+    quiet.handle_event(placed(2, 2, 10, "owner", None, false)).await.unwrap();
+    quiet.finish_block(STREAM, 902).await.unwrap();
+    let market = bytes16_to_uuid_string(crate::helpers::entity_bytes(10));
+    app.db_wrapper
+        .orders()
+        .expire_market_orders(&market, ts(910), true)
+        .await
+        .unwrap();
+    let batches = app.db_wrapper.orders().distinct("expiry_notification_batch", doc! {"market_id": &market}).await.unwrap();
+    assert_eq!(batches.len(), 1);
+    let gateway = mock_gateway().await;
+    let publisher = EwdsEventPublisher::new(app.db_wrapper.clone(), test_config(gateway.uri()));
+    let restarted = OffchainStorageEvmHandler {
+        event_publisher: Some(publisher.clone()),
+        ..handler(&app)
+    };
+    restarted.finish_block(STREAM, 920).await.unwrap();
+    // Simulate a crash after only one of the two batch markers was removed.
+    app.db_wrapper
+        .orders()
+        .update_one(
+            doc! {"market_id": market},
+            doc! {"$set":{"expiry_notification_batch": batches[0].as_str().unwrap()}},
+        )
+        .await
+        .unwrap();
+    restarted.finish_block(STREAM, 921).await.unwrap();
+    assert!(publisher.deliver_next().await.unwrap());
+    assert!(!publisher.deliver_next().await.unwrap());
+    let message: EwdsSendMessageDto =
+        serde_json::from_slice(&gateway.received_requests().await.unwrap()[0].body).unwrap();
+    let event: serde_json::Value = serde_json::from_str(&message.payload).unwrap();
+    let orders = event["data"].as_array().unwrap();
+    assert_eq!(orders.len(), 2);
+    for (order, id) in orders.iter().zip([1, 2]) {
+        assert_eq!(order["orderStatus"], "expired");
+        assert_eq!(order["orderId"], bytes16_to_uuid_string(crate::helpers::entity_bytes(id)));
+    }
+    assert_eq!(
+        event["occurredAt"],
+        primitives::utils::epoch_to_rfc3339(910)
+    );
+    stop_app(app).await;
+}
+
+#[tokio::test]
+async fn catching_up_is_not_an_empty_order_book_or_trade_set() {
+    let app = init_app().await;
+    let listener = handler(&app);
+    listener.set_projection_ready(false).await.unwrap();
+    assert!(app.db_wrapper.orders().get_all_orders().await.is_err());
+    assert!(app.db_wrapper.trades().get_all_trades().await.is_err());
+    listener.set_projection_ready(true).await.unwrap();
+    assert!(app
+        .db_wrapper
+        .orders()
+        .get_all_orders()
+        .await
+        .unwrap()
+        .is_empty());
+    assert!(app
+        .db_wrapper
+        .trades()
+        .get_all_trades()
+        .await
+        .unwrap()
+        .is_empty());
+    stop_app(app).await;
 }
 
 #[tokio::test]

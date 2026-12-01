@@ -26,6 +26,7 @@ pub fn run_http_server(
         App::new()
             .wrap(TracingLogger::default())
             .route("/health_check", web::get().to(health_check))
+            .route("/recovery", web::post().to(crate::recovery::http))
             // Order Book Storage (D3.2 section 5.4)
             .route("/orders-normalized", web::post().to(post_normalized_orders))
             .route("/orders", web::post().to(post_orders))

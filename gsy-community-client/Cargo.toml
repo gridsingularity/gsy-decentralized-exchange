@@ -13,7 +13,7 @@ name = "gsy_community_client"
 path = "src/lib.rs"
 
 [dependencies]
-primitives = { workspace = true }
+primitives = { workspace = true, features = ["ethers"] }
 chrono = { workspace = true }
 reqwest = { workspace = true }
 serde = { workspace = true }
