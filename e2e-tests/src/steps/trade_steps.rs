@@ -179,8 +179,41 @@ fn pay_as_clear_clearing_interval() -> Option<u64> {
 
 /// Seconds the matching engine gets to clear and submit matches after a clearing time.
 const CLEARING_MARGIN_SECONDS: u64 = 5;
-/// Seconds one order needs to reach the off-chain storage.
+/// Per-order budget for placement and indexing on local Anvil.
 const ORDER_SUBMISSION_SECONDS: u64 = 3;
+
+fn submission_delay(now: u64, interval: u64, orders: u64) -> u64 {
+    let budget = orders * ORDER_SUBMISSION_SECONDS;
+    assert!(
+        budget + CLEARING_MARGIN_SECONDS < interval,
+        "A {orders}-order submission and clearing margin cannot fit in a {interval} s interval"
+    );
+    let elapsed = now % interval;
+    if elapsed < CLEARING_MARGIN_SECONDS {
+        CLEARING_MARGIN_SECONDS - elapsed
+    } else if interval - elapsed <= budget {
+        interval - elapsed + CLEARING_MARGIN_SECONDS
+    } else {
+        0
+    }
+}
+
+#[cfg(test)]
+mod clearing_window_tests {
+    #[test]
+    fn the_combined_book_fits_between_clearings_from_any_start_time() {
+        let interval = 30;
+        let orders = 8; // Six standard orders and one preferred pair.
+        for now in 0..2 * interval {
+            let delay = super::submission_delay(now, interval, orders);
+            let start = (now + delay) % interval;
+            assert!(start >= super::CLEARING_MARGIN_SECONDS);
+            assert!(start + orders * super::ORDER_SUBMISSION_SECONDS < interval);
+            assert!(delay <= interval);
+        }
+        assert_eq!(super::submission_delay(35, interval, orders), 0);
+    }
+}
 
 async fn wait_for_next_clearing(interval: u64) {
     let now = current_unix_time();
@@ -224,15 +257,10 @@ pub(crate) async fn mine_until_matching_block(world: &MyWorld, max_blocks: usize
 /// can be submitted before the next matching run.
 pub(crate) async fn align_to_matching_window(world: &MyWorld, required_blocks: u64) {
     if let Some(interval) = pay_as_clear_clearing_interval() {
-        let required_seconds = required_blocks * ORDER_SUBMISSION_SECONDS;
-        assert!(
-            required_seconds < interval,
-            "A {}-order submission cannot fit in a {} s clearing interval",
-            required_blocks,
-            interval
-        );
-        if interval - current_unix_time() % interval <= required_seconds {
-            wait_for_next_clearing(interval).await;
+        let delay = submission_delay(current_unix_time(), interval, required_blocks);
+        if delay > 0 {
+            info!("Waiting {delay} s for room to submit the full order book");
+            sleep(Duration::from_secs(delay)).await;
         }
         return;
     }
@@ -430,13 +458,33 @@ async fn place_custom_order_for_market(
     requirements: Option<DbRequirements>,
     attributes: Option<DbAttributes>,
 ) -> String {
-    let wallet = world.community_client_wallet();
-    let signer = Arc::new(SignerMiddleware::new(
-        world.provider.clone(),
-        wallet.clone(),
-    ));
-    let order_registry = OrderRegistryContract::new(world.order_registry_address, signer.clone());
+    let order = prepare_order(
+        world, market_id, user_name, is_bid, energy, energy_rate, requirements, attributes,
+    )
+    .await;
+    order.submit(world).await;
+    if order.requirements.is_some() || order.attributes.is_some() {
+        order.wait_until_indexed(world).await;
+    }
+    order.id()
+}
 
+struct PreparedOrder {
+    params: EvmOrderParamsTuple,
+    requirements: Option<DbRequirements>,
+    attributes: Option<DbAttributes>,
+}
+
+async fn prepare_order(
+    world: &MyWorld,
+    market_id: [u8; 16],
+    user_name: &str,
+    is_bid: bool,
+    energy: f64,
+    energy_rate: f64,
+    requirements: Option<DbRequirements>,
+    attributes: Option<DbAttributes>,
+) -> PreparedOrder {
     let now = SystemTime::now()
         .duration_since(UNIX_EPOCH)
         .expect("System clock before UNIX_EPOCH");
@@ -507,39 +555,50 @@ async fn place_custom_order_for_market(
         metadata.preferred_energy_rate,
     );
 
-    let order_id = bytes16_to_uuid_string(order_id_bytes);
+    PreparedOrder {
+        params,
+        requirements,
+        attributes,
+    }
+}
 
-    let place_order_call = order_registry.place_order(params);
-    let pending_tx = place_order_call
-        .send()
-        .await
-        .expect("Failed to submit custom placeOrder transaction");
+impl PreparedOrder {
+    fn id(&self) -> String {
+        bytes16_to_uuid_string(self.params.0)
+    }
 
-    let receipt = pending_tx
-        .await
-        .expect("Failed to await custom placeOrder receipt");
-    assert!(
-        receipt.is_some(),
-        "Custom placeOrder tx was dropped without receipt"
-    );
+    async fn submit(&self, world: &MyWorld) {
+        let signer = Arc::new(SignerMiddleware::new(
+            world.provider.clone(),
+            world.community_client_wallet(),
+        ));
+        let registry = OrderRegistryContract::new(world.order_registry_address, signer);
+        let call = registry.place_order(self.params);
+        let receipt = call
+            .send()
+            .await
+            .expect("Failed to submit custom placeOrder transaction")
+            .interval(ethers::providers::DEFAULT_LOCAL_POLL_INTERVAL)
+            .await
+            .expect("Failed to await custom placeOrder receipt")
+            .expect("Custom placeOrder tx was dropped without receipt");
+        assert_eq!(receipt.status, Some(1.into()), "Custom placeOrder reverted");
+    }
 
-    if requirements.is_some() || attributes.is_some() {
-        let market_id = bytes16_to_uuid_string(market_id);
-        let indexed_order =
-            wait_for_order_in_market(world, market_id.as_str(), order_id.as_str()).await;
+    async fn wait_until_indexed(&self, world: &MyWorld) {
+        let market = bytes16_to_uuid_string(self.params.2);
+        let indexed_order = wait_for_order_in_market(world, &market, &self.id()).await;
         assert_eq!(
             indexed_order.requirements.as_ref(),
-            requirements.as_ref(),
+            self.requirements.as_ref(),
             "Listener-indexed requirements differ from the submitted on-chain requirements"
         );
         assert_eq!(
             indexed_order.attributes.as_ref(),
-            attributes.as_ref(),
+            self.attributes.as_ref(),
             "Listener-indexed attributes differ from the submitted on-chain attributes"
         );
     }
-
-    order_id
 }
 
 #[when("compatible orders are submitted to different community markets")]
@@ -939,11 +998,7 @@ async fn submit_pay_as_clear_order_book(world: &mut MyWorld) {
 
 #[when(expr = "the pay-as-clear order book with {string} is submitted")]
 async fn submit_pay_as_clear_order_book_with(world: &mut MyWorld, book: String) {
-    // A uniform-price auction must observe the complete book in one interval.
-    align_to_matching_window(world, 8).await;
-    world.pay_as_clear_scenario = Some(place_standard_pay_as_clear_order_book(world, &book).await);
-
-    mine_until_matching_block(world, matching_block_interval() as usize + 1).await;
+    submit_auction_book(world, &book, false).await;
 }
 
 #[when("the next matching cycle is triggered")]
@@ -951,7 +1006,12 @@ async fn trigger_matching_cycle(world: &mut MyWorld) {
     mine_until_matching_block(world, matching_block_interval() as usize + 1).await;
 }
 
-async fn place_standard_pay_as_clear_order_book(world: &MyWorld, book: &str) -> PayAsClearScenario {
+#[when("a preferred bilateral pair and standard pay-as-clear order book are submitted")]
+async fn submit_combined_pay_as_clear_order_book(world: &mut MyWorld) {
+    submit_auction_book(world, "price crossing", true).await;
+}
+
+async fn submit_auction_book(world: &mut MyWorld, book: &str, with_preferred_pair: bool) {
     let (include_unmatched_bid, include_unmatched_offer) = match book {
         "price crossing" => (true, true),
         "supply scarcity" => (true, false),
@@ -959,80 +1019,71 @@ async fn place_standard_pay_as_clear_order_book(world: &MyWorld, book: &str) -> 
         "simultaneous exhaustion" => (false, false),
         _ => panic!("Unknown pay-as-clear fixture: {book}"),
     };
+    let market = world.last_market_id.expect("Missing market id");
+    let prepare = |user, bid, energy, rate, requirements, attributes| {
+        prepare_order(
+            world, market, user, bid, energy, rate, requirements, attributes,
+        )
+    };
+    let mut orders = Vec::new();
+    let preferred_order_ids = if with_preferred_pair {
+        let requirements = DbRequirements {
+            trading_partner_id: Some("bob".to_string()),
+            energy_type: None,
+            preferred_energy_rate: Some(11.0),
+        };
+        let bid = prepare("alice", true, 2.0, 20.0, Some(requirements), None).await;
+        let attributes = DbAttributes {
+            energy_type: EnergyType::Green,
+        };
+        let offer = prepare("bob", false, 2.0, 11.0, None, Some(attributes)).await;
+        let ids = (bid.id(), offer.id());
+        orders.extend([bid, offer]);
+        Some(ids)
+    } else {
+        None
+    };
+
+    // Every standard fixture accepts 7 energy with marginal rates 10 (offer) and 17 (bid).
+    let first_offer = prepare("charlie", false, 3.0, 8.0, None, None).await;
+    let second_offer = prepare("charlie", false, 4.0, 10.0, None, None).await;
+    let first_bid = prepare("alice", true, 3.0, 20.0, None, None).await;
+    let second_bid = prepare("bob", true, 4.0, 17.0, None, None).await;
+    let accepted_order_ids = vec![
+        first_bid.id(),
+        second_bid.id(),
+        first_offer.id(),
+        second_offer.id(),
+    ];
     let mut unmatched_order_ids = Vec::new();
-    let first_offer = place_custom_order(world, "charlie", false, 3.0, 8.0, None, None).await;
-    let second_offer = place_custom_order(world, "charlie", false, 4.0, 10.0, None, None).await;
+    orders.extend([first_offer, second_offer]);
     if include_unmatched_offer {
-        let order_id = place_custom_order(world, "charlie", false, 1.0, 12.0, None, None).await;
-        wait_for_order_in_offchain_storage(world, &order_id).await;
-        unmatched_order_ids.push(order_id);
+        let offer = prepare("charlie", false, 1.0, 12.0, None, None).await;
+        unmatched_order_ids.push(offer.id());
+        orders.push(offer);
     }
-    wait_for_order_in_offchain_storage(world, first_offer.as_str()).await;
-    wait_for_order_in_offchain_storage(world, second_offer.as_str()).await;
-
-    // Every fixture accepts 7 energy with marginal rates 10 (offer) and 17 (bid).
-    // Optional tail orders distinguish a price crossing from side exhaustion.
-    let first_bid = place_custom_order(world, "alice", true, 3.0, 20.0, None, None).await;
-    let second_bid = place_custom_order(world, "bob", true, 4.0, 17.0, None, None).await;
+    orders.extend([first_bid, second_bid]);
     if include_unmatched_bid {
-        // Scarcity requires demand that can still afford the last accepted offer.
         let rate = if book == "supply scarcity" { 12.0 } else { 9.0 };
-        let order_id = place_custom_order(world, "alice", true, 1.0, rate, None, None).await;
-        wait_for_order_in_offchain_storage(world, &order_id).await;
-        unmatched_order_ids.push(order_id);
+        let bid = prepare("alice", true, 1.0, rate, None, None).await;
+        unmatched_order_ids.push(bid.id());
+        orders.push(bid);
     }
-    wait_for_order_in_offchain_storage(world, first_bid.as_str()).await;
-    wait_for_order_in_offchain_storage(world, second_bid.as_str()).await;
 
-    PayAsClearScenario {
-        accepted_order_ids: vec![first_bid, second_bid, first_offer, second_offer],
+    // Resolve eligibility before the window; do not interleave storage reads with placements.
+    align_to_matching_window(world, orders.len() as u64).await;
+    for order in &orders {
+        order.submit(world).await;
+    }
+    for order in &orders {
+        order.wait_until_indexed(world).await;
+    }
+    world.pay_as_clear_scenario = Some(PayAsClearScenario {
+        accepted_order_ids,
         unmatched_order_ids,
         expected_match_count: 2,
-        preferred_order_ids: None,
-    }
-}
-
-#[when("a preferred bilateral pair and standard pay-as-clear order book are submitted")]
-async fn submit_combined_pay_as_clear_order_book(world: &mut MyWorld) {
-    // Submit both pricing paths before reaching the same clearing boundary.
-    align_to_matching_window(world, 12).await;
-
-    let preferred_bid_requirements = DbRequirements {
-        trading_partner_id: Some("bob".to_string()),
-        energy_type: None,
-        preferred_energy_rate: Some(11.0),
-    };
-    let preferred_bid = place_custom_order(
-        world,
-        "alice",
-        true,
-        2.0,
-        20.0,
-        Some(preferred_bid_requirements),
-        None,
-    )
-    .await;
-
-    let preferred_offer_attributes = DbAttributes {
-        energy_type: EnergyType::Green,
-    };
-    let preferred_offer = place_custom_order(
-        world,
-        "bob",
-        false,
-        2.0,
-        11.0,
-        None,
-        Some(preferred_offer_attributes),
-    )
-    .await;
-
-    wait_for_order_in_offchain_storage(world, preferred_bid.as_str()).await;
-    wait_for_order_in_offchain_storage(world, preferred_offer.as_str()).await;
-
-    let mut scenario = place_standard_pay_as_clear_order_book(world, "price crossing").await;
-    scenario.preferred_order_ids = Some((preferred_bid, preferred_offer));
-    world.pay_as_clear_scenario = Some(scenario);
+        preferred_order_ids,
+    });
 
     mine_until_matching_block(world, matching_block_interval() as usize + 1).await;
 }

@@ -238,14 +238,12 @@ async fn run_clearing_schedule(
             next_discovery = now + MARKET_DISCOVERY_INTERVAL_SECONDS;
             match fetch_open_orders_from_orderbook_service(orderbook_url.to_string()).await {
                 Ok(orders) => {
-                    // The first orders of a new market arrived after the
-                    // previous discovery, so its clearing times since then
-                    // are still due.
                     if discover_markets(
                         &offchain_storage_client,
                         &orders,
                         &mut markets,
                         last_discovery,
+                        now,
                     )
                     .await {
                         last_discovery = now;
@@ -308,23 +306,41 @@ async fn run_clearing_schedule(
     }
 }
 
+fn new_market_cursors<'a>(
+    orders: &'a PreparedOrders,
+    markets: &HashMap<String, MarketWindow>,
+    last_discovery: u64,
+    now: u64,
+) -> HashMap<&'a str, u64> {
+    let mut cursors = HashMap::new();
+    for order in orders.by_order_id.values() {
+        if markets.contains_key(&order.market_id) {
+            continue;
+        }
+        // For a Submitted order, updated_at is the placement block time, unlike
+        // the client-supplied creation time. Without it, use first observation.
+        let placed_at = order.status_updated_at.as_ref()
+            .and_then(|time| datetime_to_epoch(time).ok())
+            .unwrap_or(now)
+            .min(now);
+        // The lower bound is exclusive: an order placed on the boundary counts.
+        let cursor = last_discovery.max(placed_at.saturating_sub(1));
+        let earliest = cursors.entry(order.market_id.as_str()).or_insert(cursor);
+        *earliest = (*earliest).min(cursor);
+    }
+    cursors
+}
+
 /// Adds the markets of `orders` that are not in `markets` yet.
 async fn discover_markets(
     offchain_storage_client: &OffchainStorageClient,
     orders: &PreparedOrders,
     markets: &mut HashMap<String, MarketWindow>,
-    checked_until: u64,
+    last_discovery: u64,
+    now: u64,
 ) -> bool {
     let mut complete = true;
-    let unknown_market_ids: HashSet<&String> = orders
-        .open_bids
-        .iter()
-        .chain(orders.open_offers.iter())
-        .map(|order| &order.market_id)
-        .filter(|market_id| !markets.contains_key(*market_id))
-        .collect();
-
-    for market_id in unknown_market_ids {
+    for (market_id, checked_until) in new_market_cursors(orders, markets, last_discovery, now) {
         let market = match offchain_storage_client.fetch_market(market_id).await {
             Ok(Some(market)) => market,
             Ok(None) => {
@@ -343,13 +359,13 @@ async fn discover_markets(
             datetime_to_epoch(&market.closing_time),
         ) {
             (Ok(opening_time), Ok(closing_time)) => {
-                if closing_time <= checked_until { continue; }
+                if closing_time <= last_discovery { continue; }
                 info!(
                     "Market {} is open from {} to {}",
                     market_id, opening_time, closing_time
                 );
                 markets.insert(
-                    market_id.clone(),
+                    market_id.to_owned(),
                     MarketWindow {
                         opening_time,
                         closing_time,

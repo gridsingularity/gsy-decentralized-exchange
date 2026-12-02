@@ -1,11 +1,10 @@
 mod feature_selection;
+mod scenario_cleanup;
 mod steps;
 mod utils;
 mod world;
 
-use anyhow::Result;
 use cucumber::World as _;
-use mongodb::options::ClientOptions;
 use primitives::MatchingAlgorithm;
 use std::env;
 use std::str::FromStr;
@@ -13,25 +12,6 @@ use std::time::{Duration, Instant};
 use tokio::time::sleep;
 use tracing::info;
 use tracing_subscriber::{EnvFilter, FmtSubscriber};
-
-pub async fn delete_database() -> Result<()> {
-    let db_url = std::env::var("MONGO_URL").unwrap_or_else(|_| {
-        "mongodb://gsy:gsy@mongodb:27017/?retryWrites=true&w=majority".to_string()
-    });
-    let db_name = std::env::var("DATABASE_NAME").unwrap_or_else(|_| "offchain_storage".to_string());
-    let options = ClientOptions::parse(&db_url).await?;
-    let client = mongodb::Client::with_options(options)?;
-    let db = client.database(db_name.as_str());
-    for name in db.list_collection_names().await? {
-        if !name.starts_with("system.") {
-            db.collection::<mongodb::bson::Document>(&name)
-                .delete_many(mongodb::bson::doc! {})
-                .await?;
-        }
-    }
-    info!("Cleared test collections, preserving indexes");
-    Ok(())
-}
 
 /// Polls the off-chain storage health check until it answers with success, and panics if it
 /// does not within `OFFCHAIN_STORAGE_HEALTH_TIMEOUT`. Every feature relies on the service.
@@ -109,7 +89,7 @@ async fn main() {
         .max_concurrent_scenarios(1)
         .after(|_feature, _rule, _scenario, _ev, _world| {
             Box::pin(async move {
-                delete_database()
+                scenario_cleanup::clear(&utils::test_database().await)
                     .await
                     .expect("Failed to clear E2E records between scenarios");
             })
