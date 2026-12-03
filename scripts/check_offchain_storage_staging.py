@@ -24,9 +24,10 @@ Environment variables:
     EWDS_CHECK_CLIENT_ID          Gateway cursor prefix for the response polls. No service may
                                   use it, or the two split the responses between them
                                   (default: gsystagingcheck)
-    RESPONSE_TIMEOUT              Seconds to wait for each response (default: 60). The handler
-                                  skips requests older than EWDS_REQUEST_MAX_AGE_MS (60 s on
-                                  staging).
+    RESPONSE_TIMEOUT              Deadline for each response in seconds, counted from its
+                                  request's publication; a response read later fails
+                                  (default: 60). The handler skips requests older than
+                                  EWDS_REQUEST_MAX_AGE_MS (60 s on staging).
     LOOKBACK_SECONDS              Time window of the orders, trades, measurements and markets
                                   queries, at most 86400 because of the trades.query limit
                                   (default: 3600)
@@ -193,34 +194,37 @@ def report(check):
     print(f"{label} {check.operation:<28} {detail}")
 
 
-def await_response(gateway, check, timeout):
-    """Reads the check's response topic and sets its result once the response has arrived or
-    the timeout has passed."""
-    while True:
-        try:
-            messages = gateway.poll_responses(check.response_topic)
-        except GatewayError as error:
-            check.result = (False, f"polling failed: {error}")
-            return
-        found = find_response(messages, check.request_id)
-        if found:
-            sender, envelope = found
-            elapsed = time.monotonic() - check.published_at
-            if envelope.get("success") is True:
-                records = len(envelope.get("data") or [])
-                check.result = (True, f"{records} records in {elapsed:.1f}s {DIM}from {sender}{RESET}")
-            else:
-                error = envelope.get("error") or {}
-                check.result = (
-                    False,
-                    f"{error.get('code', '?')}: {error.get('message', 'no message')} {DIM}from {sender}{RESET}",
-                )
-            return
-        # A full batch means more responses are waiting: read on at once.
-        if len(messages) < BATCH_SIZE:
-            break
-    if time.monotonic() - check.published_at >= timeout:
+def poll_response(gateway, check, timeout):
+    """Reads one batch of the check's response topic. Sets the check's result once its response
+    is in the batch or the timeout has passed: the timeout is a hard deadline, so a response
+    read after it fails too. Returns whether the batch was full, i.e. more responses are
+    waiting."""
+    try:
+        messages = gateway.poll_responses(check.response_topic)
+    except GatewayError as error:
+        check.result = (False, f"polling failed: {error}")
+        return False
+    elapsed = time.monotonic() - check.published_at
+    found = find_response(messages, check.request_id)
+    if found:
+        sender, envelope = found
+        if elapsed > timeout:
+            check.result = (
+                False,
+                f"response after {elapsed:.1f}s, over the {timeout}s timeout {DIM}from {sender}{RESET}",
+            )
+        elif envelope.get("success") is True:
+            records = len(envelope.get("data") or [])
+            check.result = (True, f"{records} records in {elapsed:.1f}s {DIM}from {sender}{RESET}")
+        else:
+            error = envelope.get("error") or {}
+            check.result = (
+                False,
+                f"{error.get('code', '?')}: {error.get('message', 'no message')} {DIM}from {sender}{RESET}",
+            )
+    elif elapsed >= timeout:
         check.result = (False, f"no response within {timeout}s (request {check.request_id})")
+    return len(messages) >= BATCH_SIZE
 
 
 def main():
@@ -315,15 +319,20 @@ def main():
     for check in checks:
         if check.result:
             report(check)
-    # Read the open checks' topics in turns, so that a missing response doesn't delay the others.
+    # Read one batch of each open check's topic in turns, so that neither a missing response
+    # nor a topic that keeps returning full batches delays the others.
     open_checks = [check for check in checks if not check.result]
     while open_checks:
+        more_waiting = False
         for check in open_checks:
-            await_response(gateway, check, timeout)
+            full_batch = poll_response(gateway, check, timeout)
             if check.result:
                 report(check)
+            elif full_batch:
+                more_waiting = True
         open_checks = [check for check in open_checks if not check.result]
-        if open_checks:
+        # A full batch means more responses are waiting: read on at once.
+        if open_checks and not more_waiting:
             time.sleep(POLL_INTERVAL)
     print()
 
