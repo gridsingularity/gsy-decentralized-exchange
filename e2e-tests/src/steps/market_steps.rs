@@ -192,8 +192,7 @@ async fn wait_for_market(world: &MyWorld, community_id: &str) -> ([u8; 16], Mark
 
     let market_controller =
         MarketControllerContract::new(world.market_controller_address, world.provider.clone());
-    let offchain_storage_client =
-        OffchainStorageClient::from_env("E2E_TESTS_CLIENT_ID", "e2e_tests");
+    let offchain_storage_client = OffchainStorageClient::from_env("EWDS_E2E_CLIENT_ID", "gsye2e");
     let mut last_storage_error = None;
 
     for attempt in 0..MARKET_POLL_ATTEMPTS {

@@ -412,9 +412,9 @@ the same service key provisioned by deployment. The community-client binary only
 runs its EWDS subscriber. Both paths derive actor hashes locally with the shared
 `ACTOR_ID_HASH_KEY`, without forward ID-service requests. Custom HTTP orders also
 check preferred-owner registration and use UUIDv4 bytes for generated order IDs.
-The runner uses `gsye2ecommunityclient` for community-client
-EWDS queries, separately from the live subscriber's consumer ID; the local gateway
-must accept that client ID on the response channels.
+The runner uses `EWDS_E2E_COMMUNITY_CLIENT_ID` (default `gsye2ecommunityclient`) for
+community-client EWDS queries, separately from the live subscriber's consumer ID; the
+local gateway must accept that client ID on the response channels.
 
 Between scenarios, the runner clears collection contents without dropping unique
 indexes. Delivery verification requires measurements from both the buyer's and
@@ -467,6 +467,7 @@ Important EWDS variables for test runs:
 - `EWDS_RATE_LIMIT_BACKOFF_MS`
 - `EWDS_RATE_LIMIT_MAX_BACKOFF_MS`
 - `EWDS_E2E_CLIENT_ID`
+- `EWDS_E2E_COMMUNITY_CLIENT_ID` (default `gsye2ecommunityclient`): the runner's community-client queries
 - `EWDS_COMMUNITY_CLIENT_ID`
 - `EWDS_EVENT_BATCH_SIZE`
 - `EWDS_EVENT_POLL_INTERVAL_MS` (default 1000)
