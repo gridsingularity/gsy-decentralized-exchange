@@ -47,6 +47,18 @@ impl MarketService {
         start_time: Option<DateTime<Utc>>,
         end_time: Option<DateTime<Utc>>,
     ) -> Result<Vec<MarketSchema>> {
+        self.query_markets(market_id, community_id, start_time, end_time, false)
+            .await
+    }
+
+    pub async fn query_markets(
+        &self,
+        market_id: Option<String>,
+        community_id: Option<String>,
+        start_time: Option<DateTime<Utc>>,
+        end_time: Option<DateTime<Utc>>,
+        verification_pending: bool,
+    ) -> Result<Vec<MarketSchema>> {
         let market_id = market_id.as_deref().map(normalize_uuid).transpose()?;
         super::pending_events::ensure_ready(&self.0, market_id.as_deref()).await?;
         let mut filter_params = doc! {};
@@ -65,6 +77,14 @@ impl MarketService {
         }
         if !opening_range.is_empty() {
             filter_params.insert("opening_time", opening_range);
+        }
+        if verification_pending {
+            let db = DatabaseWrapper(self.0.client().database(&self.0.namespace().db));
+            let ids = db
+                .trades()
+                .distinct("market_id", doc! {"verification_pending": true})
+                .await?;
+            filter_params.insert("$and", vec![doc! {"market_id": {"$in": ids}}]);
         }
 
         Ok(self.0.find(filter_params).await?.try_collect().await?)

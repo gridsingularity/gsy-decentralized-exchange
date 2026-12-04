@@ -63,6 +63,8 @@ async fn imports_normalize_ids_and_reject_conflicts_before_writing() {
             .unwrap();
         assert_eq!(stored.order_id, bytes16_to_uuid_string(*id.as_bytes()));
         assert_eq!(stored.market_id, bytes16_to_uuid_string(*market.as_bytes()));
+        let query = || client.get(format!("{}/orders?chain_only=true", app.address));
+        assert!(query().send().await.unwrap().error_for_status().unwrap().json::<Vec<EwdsOrderDto>>().await.unwrap().is_empty());
         assert_eq!(
             stored.created_by,
             creator.simple().to_string().to_uppercase()
@@ -121,8 +123,12 @@ async fn imports_normalize_ids_and_reject_conflicts_before_writing() {
         );
         assert_eq!(
             app.db_wrapper.orders().get_all_orders().await.unwrap(),
-            vec![stored]
+            vec![stored.clone()]
         );
+        app.db_wrapper.orders().record_placement(&stored).await.unwrap();
+        let placed: Vec<EwdsOrderDto> = query().send().await.unwrap().error_for_status().unwrap().json().await.unwrap();
+        assert_eq!(placed.len(), 1);
+        assert_eq!(placed[0].order_id, stored.order_id);
         stop_app(app).await;
     }
 }

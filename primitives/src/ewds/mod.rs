@@ -52,12 +52,14 @@ pub enum EwdsOperation {
     FacilitiesQuery,
     #[serde(rename = "facilities.validate")]
     FacilitiesValidate,
+    #[serde(rename = "recovery.sync")]
+    RecoverySync,
     #[serde(rename = "guarantees_of_origin.query")]
     GuaranteesOfOriginQuery,
 }
 
 impl EwdsOperation {
-    pub const ALL: [Self; 10] = [
+    pub const ALL: [Self; 11] = [
         Self::OrdersQuery,
         Self::TradesQuery,
         Self::MeasurementsQuery,
@@ -66,6 +68,7 @@ impl EwdsOperation {
         Self::MarketsQuery,
         Self::FacilitiesQuery,
         Self::FacilitiesValidate,
+        Self::RecoverySync,
         Self::IdsQuery,
         Self::GuaranteesOfOriginQuery,
     ];
@@ -81,6 +84,7 @@ impl EwdsOperation {
             Self::MarketsQuery => "markets.query",
             Self::FacilitiesQuery => "facilities.query",
             Self::FacilitiesValidate => "facilities.validate",
+            Self::RecoverySync => "recovery.sync",
             Self::GuaranteesOfOriginQuery => "guarantees_of_origin.query",
         }
     }
@@ -96,6 +100,7 @@ impl EwdsOperation {
             Self::MarketsQuery => "markets-query",
             Self::FacilitiesQuery => "facilities-query",
             Self::FacilitiesValidate => "facilities-validate",
+            Self::RecoverySync => "recovery-sync",
             Self::GuaranteesOfOriginQuery => "guarantees_of_origin-query",
         }
     }
@@ -180,6 +185,7 @@ pub struct EwdsTopicConfig {
     markets: EwdsTopicPair,
     facilities: EwdsTopicPair,
     facility_validation: EwdsTopicPair,
+    recovery: EwdsTopicPair,
     guarantees_of_origin: EwdsTopicPair,
 }
 
@@ -221,6 +227,9 @@ impl Default for EwdsTopicConfig {
             facility_validation: EwdsTopicPair {
                 request: "facilitiesValidate".to_string(),
                 response: "facilitiesValidateResponse".to_string(),
+            },
+            recovery: EwdsTopicPair {
+                request: "recoverySync".into(), response: "recoverySyncResponse".into(),
             },
             guarantees_of_origin: EwdsTopicPair {
                 request: "guaranteesOfOriginQuery".to_string(),
@@ -323,10 +332,11 @@ impl EwdsTopicConfig {
                     "EWDS_GUARANTEES_OF_ORIGIN_REQUEST_TOPIC",
                     defaults.guarantees_of_origin.request.as_str(),
                 ),
-                response: env_or(
-                    "EWDS_GUARANTEES_OF_ORIGIN_RESPONSE_TOPIC",
-                    defaults.guarantees_of_origin.response.as_str(),
-                ),
+                response: env_or("EWDS_GUARANTEES_OF_ORIGIN_RESPONSE_TOPIC", defaults.guarantees_of_origin.response.as_str()),
+            },
+            recovery: EwdsTopicPair {
+                request: env_or("EWDS_RECOVERY_REQUEST_TOPIC", &defaults.recovery.request),
+                response: env_or("EWDS_RECOVERY_RESPONSE_TOPIC", &defaults.recovery.response),
             },
         }
     }
@@ -342,6 +352,7 @@ impl EwdsTopicConfig {
             EwdsOperation::MarketsQuery => &self.markets,
             EwdsOperation::FacilitiesQuery => &self.facilities,
             EwdsOperation::FacilitiesValidate => &self.facility_validation,
+            EwdsOperation::RecoverySync => &self.recovery,
             EwdsOperation::GuaranteesOfOriginQuery => &self.guarantees_of_origin,
         }
     }
@@ -546,6 +557,18 @@ impl EwdsClient {
         transaction_id: &str,
         payload: String,
     ) -> Result<()> {
+        self.publish_with_delivery(fqcn, topic_name, transaction_id, payload, false)
+            .await
+    }
+
+    async fn publish_with_delivery(
+        &self,
+        fqcn: &str,
+        topic_name: &str,
+        transaction_id: &str,
+        payload: String,
+        require_all: bool,
+    ) -> Result<()> {
         let message = EwdsSendMessageDto {
             fqcn: fqcn.to_string(),
             topic_name: topic_name.to_string(),
@@ -559,6 +582,7 @@ impl EwdsClient {
             &message,
             format!("{} message", topic_name).as_str(),
             Instant::now(),
+            require_all,
         )
         .await
     }
@@ -573,12 +597,26 @@ impl EwdsClient {
         .await
     }
 
+    pub async fn publish_event_to_all<T: Serialize>(
+        &self,
+        event: &EwdsEventEnvelope<T>,
+    ) -> Result<()> {
+        self.publish_with_delivery(
+            &self.config.event_publish_fqcn,
+            self.config.event_topics.for_event_type(event.event_type),
+            &event.event_id,
+            serde_json::to_string(event)?,
+            true,
+        )
+        .await
+    }
+
     /// Polls the events channel once for all of `event_types` and passes every new event to
     /// `handle`. Each event type's topic has its own queue, handled in the order the events
     /// arrived; malformed messages, events of another type and events seen before are skipped.
     ///
-    /// The gateway acknowledges a message when it is polled, so a failed event is never
-    /// delivered again and the subscriber retries it itself: up to `event_handle_attempts`
+    /// Polling continues independently of handlers and acknowledges the preceding batch.
+    /// A failed handler cannot rely on redelivery, so the subscriber retries up to `event_handle_attempts`
     /// times in total, with a delay that starts at `event_retry_delay_ms` and doubles with every
     /// attempt. Meanwhile the later events of its topic wait, so an older event never
     /// overwrites the data of a newer one; the other topics carry on. An event whose handler
@@ -767,6 +805,7 @@ impl EwdsClient {
             &send_message_body,
             format!("{} request", operation).as_str(),
             started,
+            false,
         )
         .await?;
 
@@ -786,6 +825,7 @@ impl EwdsClient {
         message: &EwdsSendMessageDto,
         label: &str,
         started: Instant,
+        require_all: bool,
     ) -> Result<()> {
         let post_url = format!(
             "{}/api/v2/messages",
@@ -811,13 +851,13 @@ impl EwdsClient {
             let body = send_response.text().await.unwrap_or_default();
             if send_status.is_success() {
                 let delivery = parse_gateway_delivery_summary(body.as_str())?;
-                if delivery.sent > 0 {
+                if delivery.sent > 0 && (!require_all || (delivery.failed == 0 && delivery.sent == delivery.total)) {
                     return Ok(());
                 }
 
                 let delay_ms = ewds_rate_limit_backoff_ms(delivery_attempt);
                 warn!(
-                    "EWDS gateway accepted {} but delivered it to no recipients (failed={}, total={}); retrying in {} ms",
+                    "EWDS gateway did not complete delivery of {} (failed={}, total={}); retrying in {} ms",
                     label, delivery.failed, delivery.total, delay_ms
                 );
                 delivery_attempt = delivery_attempt.saturating_add(1);

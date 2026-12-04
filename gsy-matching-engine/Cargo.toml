@@ -13,7 +13,7 @@ path = "src/main.rs"
 name = "gsy-matching-engine"
 
 [dependencies]
-primitives = { workspace = true }
+primitives = { workspace = true, features = ["ethers"] }
 anyhow = { workspace = true }
 chrono = { workspace = true }
 clap = { workspace = true }
@@ -21,10 +21,12 @@ reqwest = { workspace = true }
 ethers = { workspace = true, features = ["ws", "rustls"] }
 rand = "0.8"
 serde_json = { workspace = true }
+serde = { workspace = true }
 tokio = { workspace = true, features = ["macros", "rt-multi-thread"] }
 tracing = { workspace = true, features = ["log"] }
 uuid = { workspace = true }
 
 [dev-dependencies]
+wiremock = { workspace = true }
 ethers-solc = { workspace = true }
 tempfile = { workspace = true }

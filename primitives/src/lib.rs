@@ -7,6 +7,7 @@ pub mod ewds;
 pub mod log;
 pub mod matching;
 pub mod offchain_storage;
+pub mod recovery;
 pub mod utils;
 
 use serde::{Deserialize, Serialize};

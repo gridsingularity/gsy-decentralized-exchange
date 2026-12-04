@@ -6,6 +6,105 @@ use primitives::ewds::dto::EwdsTradeDto;
 use primitives::utils::epoch_to_rfc3339;
 
 #[tokio::test]
+async fn verification_backlog_survives_restart_and_contains_only_unverified_chain_matches() {
+    use primitives::db_api_schema::trades::DbTradeSchema;
+    use primitives::offchain_storage::{OffchainStorageClient, OffchainStorageTransport};
+    let app = init_app().await;
+    let storage = OffchainStorageClient::new(
+        OffchainStorageTransport::Http,
+        &app.address,
+        "UNUSED",
+        "test",
+    );
+    let id = |seed| uuid::Uuid::from_bytes(crate::helpers::entity_bytes(seed)).to_string();
+    let mut dto = make_trade(
+        &id(1),
+        make_order(&id(2), OrderEnum::Bid),
+        make_order(&id(3), OrderEnum::Offer),
+    );
+    dto.trade_status = "matched".into();
+    app.db_wrapper
+        .markets()
+        .upsert(make_market(&dto.market_id, 900))
+        .await
+        .unwrap();
+    let trade = DbTradeSchema::try_from(dto).unwrap();
+    let mut dummy = trade.clone();
+    dummy.trade_uuid = id(4);
+    let trades = app.db_wrapper.trades();
+    trades
+        .insert_trades(vec![trade.clone(), dummy])
+        .await
+        .unwrap();
+    assert!(storage
+        .pending_verification_slots()
+        .await
+        .unwrap()
+        .is_empty());
+    trades.record_match(trade.clone(), ts(10)).await.unwrap();
+    trades
+        .mark_penalized(&trade.trade_uuid, ts(20))
+        .await
+        .unwrap();
+    crate::helpers::restart(&app).await;
+    assert_eq!(storage.pending_verification_slots().await.unwrap(), [900]);
+    use primitives::ewds::{dto::EwdsRequestEnvelope, EwdsOperation};
+    use serde_json::json;
+    for (operation, payload, expected_id, field) in [
+        (
+            EwdsOperation::MarketsQuery,
+            json!({"verificationPending": true}),
+            &trade.market_id,
+            "marketId",
+        ),
+        (
+            EwdsOperation::TradesQuery,
+            json!({"chainOnly": true, "marketId": trade.market_id}),
+            &trade.trade_uuid,
+            "tradeId",
+        ),
+    ] {
+        let server = crate::ewds_handler::mock_gateway().await;
+        gsy_offchain_storage::ewds_handler::handle_request(
+            &app.db_wrapper,
+            &reqwest::Client::new(),
+            &crate::ewds_handler::test_config(server.uri()),
+            EwdsRequestEnvelope {
+                request_id: "recovery".into(),
+                operation,
+                payload,
+            },
+        )
+        .await
+        .unwrap();
+        let data = crate::ewds_handler::captured_data(&server).await;
+        assert_eq!(data.len(), 1);
+        assert_eq!(data[0][field].as_str(), Some(expected_id.as_str()));
+    }
+    trades
+        .mark_executed(&trade.trade_uuid, ts(30))
+        .await
+        .unwrap();
+    trades.record_match(trade.clone(), ts(10)).await.unwrap();
+    assert!(storage
+        .pending_verification_slots()
+        .await
+        .unwrap()
+        .is_empty());
+    let allocation = storage
+        .fetch_indexed_trades(ts(900), ts(1800))
+        .await
+        .unwrap();
+    assert_eq!(allocation.len(), 1);
+    assert_eq!(allocation[0].trade_uuid, trade.trade_uuid);
+    assert_eq!(
+        allocation[0].status,
+        primitives::db_api_schema::trades::TradeStatus::Penalized
+    );
+    stop_app(app).await;
+}
+
+#[tokio::test]
 async fn imports_normalize_entity_ids_and_preserve_offchain_parties_for_queries_and_penalties() {
     use gsy_ethers_listener::{GsyEventHandler, PenaltyRecordedFilter};
     use gsy_offchain_storage::evm_handler::OffchainStorageEvmHandler;

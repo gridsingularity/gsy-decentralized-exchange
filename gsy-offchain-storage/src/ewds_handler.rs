@@ -125,20 +125,9 @@ impl EwdsHandlerConfig {
 }
 
 #[derive(Deserialize)]
-struct OrdersQueryPayload {
-    #[serde(alias = "marketId")]
-    #[serde(default)]
-    market_id: Option<String>,
-    #[serde(alias = "startTime")]
-    #[serde(default)]
-    start_time: Option<String>,
-    #[serde(alias = "endTime")]
-    #[serde(default)]
-    end_time: Option<String>,
-}
-
-#[derive(Deserialize)]
-struct TradesQueryPayload {
+struct OrderTradeQueryPayload {
+    #[serde(default, alias = "chainOnly")]
+    chain_only: bool,
     #[serde(alias = "marketId")]
     #[serde(default)]
     market_id: Option<String>,
@@ -240,6 +229,8 @@ struct ClearingResultsPayload {
 
 #[derive(Deserialize)]
 struct MarketsQueryPayload {
+    #[serde(default, alias = "verificationPending")]
+    verification_pending: bool,
     #[serde(alias = "marketId")]
     #[serde(default)]
     market_id: Option<String>,
@@ -403,8 +394,9 @@ pub async fn handle_request(
         EwdsOperation::OrdersQuery => {
             let request_id = envelope.request_id;
             let query = (|| -> Result<_> {
-                let payload: OrdersQueryPayload = serde_json::from_value(envelope.payload)?;
+                let payload: OrderTradeQueryPayload = serde_json::from_value(envelope.payload)?;
                 Ok((
+                    payload.chain_only,
                     payload
                         .market_id
                         .as_deref()
@@ -414,7 +406,7 @@ pub async fn handle_request(
                     opt_rfc3339_to_datetime(payload.end_time.as_deref())?,
                 ))
             })();
-            let (market_id, start_time, end_time) = match query {
+            let (chain_only, market_id, start_time, end_time) = match query {
                 Ok(query) => query,
                 Err(error) => {
                     return send_invalid_request_response(
@@ -435,17 +427,35 @@ pub async fn handle_request(
 
             let data = db
                 .orders()
-                .filter_orders(market_id, start_time, end_time)
+                .query_orders(market_id, start_time, end_time, chain_only)
                 .await
                 .map(|rows| rows.into_iter().map(EwdsOrderDto::from).collect::<Vec<_>>());
 
             send_query_response(client, config, request_id, response_topic.as_str(), data).await
         }
+        EwdsOperation::RecoverySync => {
+            use crate::recovery::Failure;
+            let reply = match serde_json::from_value(envelope.payload) {
+                Ok(packet) => crate::recovery::sync(db, packet).await,
+                Err(_) => Err(Failure::Invalid),
+            };
+            let data = match reply {
+                Ok(packet) => Ok(vec![packet]),
+                Err(Failure::Storage(e)) => Err(e),
+                Err(failure) => {
+                    let code = if matches!(failure, Failure::Unauthorized) { "UNAUTHORIZED" } else { "invalid_request" };
+                    return send_error_response(client, config, envelope.request_id, &response_topic,
+                        EwdsErrorPayload { code: code.into(), message: "Recovery request refused".into() }).await;
+                }
+            };
+            send_query_response(client, config, envelope.request_id, &response_topic, data).await
+        }
         EwdsOperation::TradesQuery => {
             let request_id = envelope.request_id;
             let query = (|| -> Result<_> {
-                let payload: TradesQueryPayload = serde_json::from_value(envelope.payload)?;
+                let payload: OrderTradeQueryPayload = serde_json::from_value(envelope.payload)?;
                 Ok((
+                    payload.chain_only,
                     payload
                         .market_id
                         .as_deref()
@@ -455,7 +465,7 @@ pub async fn handle_request(
                     opt_rfc3339_to_datetime(payload.end_time.as_deref())?,
                 ))
             })();
-            let (market_id, start_time, end_time) = match query {
+            let (chain_only, market_id, start_time, end_time) = match query {
                 Ok(query) => query,
                 Err(error) => {
                     return send_invalid_request_response(
@@ -495,10 +505,11 @@ pub async fn handle_request(
 
             let data = db
                 .trades()
-                .filter_trades(
+                .query_trades(
                     market_id,
                     range.as_ref().map(|range| range.start),
                     range.map(|range| range.end),
+                    chain_only,
                 )
                 .await
                 .map(|rows| rows.into_iter().map(EwdsTradeDto::from).collect::<Vec<_>>());
@@ -674,9 +685,10 @@ pub async fn handle_request(
                     community_id,
                     time(payload.start_time)?,
                     time(payload.end_time)?,
+                    payload.verification_pending,
                 ))
             })();
-            let (market_id, community_id, start_time, end_time) = match query {
+            let (market_id, community_id, start_time, end_time, verification_pending) = match query {
                 Ok(query) => query,
                 Err(error) => {
                     return send_invalid_request_response(
@@ -691,7 +703,7 @@ pub async fn handle_request(
             };
             let data = db
                 .markets()
-                .filter(market_id, community_id, start_time, end_time)
+                .query_markets(market_id, community_id, start_time, end_time, verification_pending)
                 .await
                 .and_then(|rows| rows.into_iter().map(EwdsMarketDto::try_from).collect());
 
@@ -948,6 +960,7 @@ async fn send_message(
         request_id,
         topic_name,
         payload,
+        false,
     )
     .await
 }
@@ -959,6 +972,7 @@ pub(crate) async fn send_message_with_fqcn(
     transaction_id: String,
     topic_name: String,
     payload: String,
+    require_all_recipients: bool,
 ) -> Result<()> {
     let post_url = format!(
         "{}/api/v2/messages",
@@ -995,6 +1009,15 @@ pub(crate) async fn send_message_with_fqcn(
         if status.is_success() {
             let delivery = parse_gateway_delivery_summary(response_body.as_str())?;
             if delivery.sent > 0 {
+                anyhow::ensure!(
+                    !require_all_recipients
+                        || (delivery.failed == 0 && delivery.sent == delivery.total),
+                    "Incomplete notification delivery to topic '{}': sent {} of {}, failed {}",
+                    request_body.topic_name,
+                    delivery.sent,
+                    delivery.total,
+                    delivery.failed
+                );
                 return Ok(());
             }
 

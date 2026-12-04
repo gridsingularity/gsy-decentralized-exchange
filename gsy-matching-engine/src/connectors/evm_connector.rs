@@ -3,7 +3,6 @@ use crate::models::{Attributes, BidOfferMatch, MatchType, MatchingData, Order, R
 use anyhow::{anyhow, Context, Error, Result};
 use chrono::{DateTime, Utc};
 use ethers::prelude::*;
-use ethers::utils::keccak256;
 use primitives::db_api_schema::orders::{
     order_metadata_to_contract, DbOrderSchema, OrderEnum, OrderStatus,
 };
@@ -12,15 +11,18 @@ use primitives::ewds::dto::{order_status_from_ewds, EwdsOrderDto};
 use primitives::ewds::{EwdsClient, EwdsOperation};
 use primitives::matching::{current_unix_time, matching_block_interval, ClearingSchedule};
 use primitives::offchain_storage::OffchainStorageClient;
+use primitives::recovery::{
+    transaction::{ChainSigner, SignedTransaction},
+    Journal,
+};
 use primitives::utils::{
     bytes16_to_uuid_string, datetime_to_epoch, derive_onchain_id, hex_to_bytes16, normalize_uuid,
-    rfc3339_to_datetime, uuid_v4_to_bytes16, validate_offchain_actor_id,
-    NODE_FLOAT_SCALING_FACTOR,
+    rfc3339_to_datetime, uuid_v4_to_bytes16, validate_offchain_actor_id, NODE_FLOAT_SCALING_FACTOR,
 };
 use primitives::MatchingAlgorithm;
+use serde::{Deserialize, Serialize};
 use std::collections::{BTreeMap, HashMap, HashSet};
 use std::env;
-use std::str::FromStr;
 use tokio::time::{sleep, Duration};
 use tracing::{debug, error, info, warn};
 use uuid::Uuid;
@@ -34,6 +36,7 @@ abigen!(
 use submit_matches_contract::ClearingResult as EvmClearingResult;
 
 struct PreparedOrders {
+    incomplete_markets: HashSet<String>,
     open_bids: Vec<Order>,
     open_offers: Vec<Order>,
     by_order_id: HashMap<String, DbOrderSchema>,
@@ -66,15 +69,29 @@ pub async fn evm_subscribe(
 ) -> Result<(), Error> {
     info!("Connecting to EVM node {}", node_url);
     let provider = Provider::<Ws>::connect(node_url.as_str()).await?;
+    let storage = || {
+        OffchainStorageClient::new(
+            primitives::offchain_storage::OffchainStorageTransport::from_env(),
+            orderbook_url.trim_end_matches("/orders"),
+            "EWDS_MATCHING_ENGINE_CLIENT_ID",
+            "gsymatchingengine",
+        )
+    };
+    let mut submitter = MatchSubmitter::connect(
+        provider.clone(),
+        &trade_matching_address,
+        &matching_engine_private_key,
+        storage(),
+    )
+    .await?;
     if matches!(matching_algorithm, MatchingAlgorithm::PayAsClear) {
         // Pay-as-clear markets are cleared at times derived from their own
         // opening and closing time, not on block boundaries.
         drop(provider);
         return run_clearing_schedule(
             orderbook_url.as_str(),
-            node_url.as_str(),
-            trade_matching_address.as_str(),
-            matching_engine_private_key.as_str(),
+            &mut submitter,
+            storage(),
             pay_as_clear_pricing,
             clearing_schedule,
         )
@@ -85,76 +102,40 @@ pub async fn evm_subscribe(
         "Using {}-block matching interval for {}",
         matching_block_interval, matching_algorithm
     );
-    let mut last_processed_block = provider.get_block_number().await?;
-    // Keep track of which trigger "bucket" was already processed, so we do not
-    // miss matches when multiple blocks are mined between polling iterations.
-    let mut last_processed_trigger_bucket =
-        last_processed_block.as_u64().saturating_sub(1) / matching_block_interval;
+    // On startup evaluate the current book once. Missed blocks do not each
+    // represent a separate book to replay.
+    let mut last_processed_trigger_bucket = None;
 
     loop {
         let block_number = provider.get_block_number().await?;
-        if block_number > last_processed_block {
-            info!("Block {} observed", block_number);
-
-            let current_trigger_bucket = block_number.as_u64() / matching_block_interval;
-            if current_trigger_bucket > last_processed_trigger_bucket {
-                info!(
-                    "Matching trigger reached (bucket {} -> {}) at block {}",
-                    last_processed_trigger_bucket, current_trigger_bucket, block_number
-                );
-
-                if let Err(error) = run_matching_cycle(
-                    orderbook_url.as_str(),
-                    node_url.as_str(),
-                    trade_matching_address.as_str(),
-                    matching_engine_private_key.as_str(),
-                    &matching_algorithm,
-                    pay_as_clear_pricing,
-                )
-                .await
-                {
-                    error!("Matching cycle failed: {:?}", error);
+        let current_trigger_bucket = block_number.as_u64() / matching_block_interval;
+        if last_processed_trigger_bucket != Some(current_trigger_bucket) {
+            match fetch_open_orders_from_orderbook_service(orderbook_url.clone()).await {
+                Ok(orders) => {
+                    match_and_submit(
+                        orders,
+                        &mut submitter,
+                        HashMap::new(),
+                        &matching_algorithm,
+                        pay_as_clear_pricing,
+                    )
+                    .await?;
+                    last_processed_trigger_bucket = Some(current_trigger_bucket);
                 }
-
-                last_processed_trigger_bucket = current_trigger_bucket;
+                Err(error) => error!(
+                    "Cannot read the order book at block {block_number}; retrying: {error:#}"
+                ),
             }
-
-            last_processed_block = block_number;
         }
 
         sleep(Duration::from_secs(2)).await;
     }
 }
 
-async fn run_matching_cycle(
-    orderbook_url: &str,
-    evm_node_url: &str,
-    trade_matching_address: &str,
-    matching_engine_private_key: &str,
-    matching_algorithm: &MatchingAlgorithm,
-    pay_as_clear_pricing: PayAsClearPricing,
-) -> Result<()> {
-    info!("Starting matching cycle");
-    info!("Fetching open orders from {}", orderbook_url);
-
-    let prepared_orders =
-        fetch_open_orders_from_orderbook_service(orderbook_url.to_string()).await?;
-    match_and_submit(
-        prepared_orders,
-        evm_node_url,
-        trade_matching_address,
-        matching_engine_private_key,
-        matching_algorithm,
-        pay_as_clear_pricing,
-    )
-    .await
-}
-
 async fn match_and_submit(
     prepared_orders: PreparedOrders,
-    evm_node_url: &str,
-    trade_matching_address: &str,
-    matching_engine_private_key: &str,
+    submitter: &mut MatchSubmitter,
+    rounds: HashMap<String, u64>,
     matching_algorithm: &MatchingAlgorithm,
     pay_as_clear_pricing: PayAsClearPricing,
 ) -> Result<()> {
@@ -165,13 +146,14 @@ async fn match_and_submit(
     );
     if prepared_orders.open_bids.is_empty() || prepared_orders.open_offers.is_empty() {
         info!("No open bid/offer pairs to match");
-        return Ok(());
+        return submitter.finish_rounds(rounds).await;
     }
 
     let PreparedOrders {
         open_bids,
         open_offers,
         by_order_id,
+        ..
     } = prepared_orders;
     let order_books = partition_orders_by_market_slot(open_bids, open_offers)?;
     info!(
@@ -183,7 +165,7 @@ async fn match_and_submit(
         match_order_books(order_books, matching_algorithm, pay_as_clear_pricing)?;
     if matches_per_market.is_empty() {
         info!("No matches generated by {} algorithm", matching_algorithm);
-        return Ok(());
+        return submitter.finish_rounds(rounds).await;
     }
 
     info!(
@@ -191,22 +173,16 @@ async fn match_and_submit(
         matches_per_market.len(),
         matching_algorithm
     );
-    send_submit_matches_transaction(
-        evm_node_url,
-        trade_matching_address,
-        matching_engine_private_key,
-        matches_per_market,
-        by_order_id,
-    )
-    .await?;
-    Ok(())
+    submitter
+        .submit(matches_per_market, by_order_id, rounds)
+        .await
 }
 
 /// How often the open orders are read to find markets that are not known yet.
 const MARKET_DISCOVERY_INTERVAL_SECONDS: u64 = 5;
 
 /// The open window of a market with open orders.
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
 pub struct MarketWindow {
     pub opening_time: u64,
     pub closing_time: u64,
@@ -242,55 +218,57 @@ pub fn markets_due_for_clearing(
 /// The clock is checked every second. Markets are found through their open
 /// orders, so a market without orders is not cleared. A clearing whose orders
 /// cannot be read is retried on the next second; a clearing whose
-/// `submitMatches` transaction fails is not repeated.
+/// transaction outcome is unknown is reconciled before another round.
 async fn run_clearing_schedule(
     orderbook_url: &str,
-    evm_node_url: &str,
-    trade_matching_address: &str,
-    matching_engine_private_key: &str,
+    submitter: &mut MatchSubmitter,
+    offchain_storage_client: OffchainStorageClient,
     pay_as_clear_pricing: PayAsClearPricing,
     clearing_schedule: ClearingSchedule,
 ) -> Result<()> {
-    let offchain_storage_client =
-        OffchainStorageClient::from_env("EWDS_MATCHING_ENGINE_CLIENT_ID", "gsymatchingengine");
-    let mut markets: HashMap<String, MarketWindow> = HashMap::new();
-    // Clearing times before the start are not made up for.
-    let mut last_discovery = current_unix_time();
-    let mut next_discovery = last_discovery;
+    let mut last_discovery = 0;
+    let mut next_discovery = 0;
 
     loop {
         let now = current_unix_time();
         let mut prepared_orders = None;
+        let mut markets = submitter.state.markets.clone();
 
         if now >= next_discovery {
             next_discovery = now + MARKET_DISCOVERY_INTERVAL_SECONDS;
             match fetch_open_orders_from_orderbook_service(orderbook_url.to_string()).await {
                 Ok(orders) => {
-                    // The first orders of a new market arrived after the
-                    // previous discovery, so its clearing times since then
-                    // are still due.
-                    discover_markets(
+                    if discover_markets(
                         &offchain_storage_client,
                         &orders,
                         &mut markets,
                         last_discovery,
+                        now,
                     )
-                    .await;
-                    last_discovery = now;
+                    .await {
+                        last_discovery = now;
+                    }
                     prepared_orders = Some(orders);
                 }
                 Err(error) => error!("Failed to fetch open orders: {:?}", error),
             }
         }
 
-        markets.retain(|_, market| now < market.closing_time);
-        let due_markets = markets_due_for_clearing(&markets, &clearing_schedule, now);
-        for (market_id, market) in markets.iter_mut() {
-            if !due_markets.contains(market_id) {
-                market.checked_until = now;
+        markets.retain(|market_id, market| {
+            if now < market.closing_time {
+                return true;
             }
+            if clearing_schedule.is_clearing_due(market.opening_time, market.closing_time, market.checked_until, now) {
+                warn!(%market_id, "Missed clearing while market was open; not clearing a closed market");
+            }
+            false
+        });
+        if submitter.state.markets != markets {
+            submitter.state.markets = markets;
+            submitter.save().await?;
         }
-
+        let due_markets =
+            markets_due_for_clearing(&submitter.state.markets, &clearing_schedule, now);
         if !due_markets.is_empty() {
             let prepared_orders = match prepared_orders {
                 Some(orders) => Ok(orders),
@@ -298,10 +276,10 @@ async fn run_clearing_schedule(
             };
             match prepared_orders {
                 Ok(mut orders) => {
-                    for market_id in &due_markets {
-                        if let Some(market) = markets.get_mut(market_id) {
-                            market.checked_until = now;
-                        }
+                    let due_markets: HashSet<_> = due_markets.difference(&orders.incomplete_markets).cloned().collect();
+                    if due_markets.is_empty() {
+                        sleep(Duration::from_secs(1)).await;
+                        continue;
                     }
                     info!("Clearing {} market(s): {:?}", due_markets.len(), due_markets);
                     orders
@@ -310,18 +288,14 @@ async fn run_clearing_schedule(
                     orders
                         .open_offers
                         .retain(|order| due_markets.contains(&order.market_id));
-                    if let Err(error) = match_and_submit(
+                    match_and_submit(
                         orders,
-                        evm_node_url,
-                        trade_matching_address,
-                        matching_engine_private_key,
+                        submitter,
+                        due_markets.into_iter().map(|id| (id, now)).collect(),
                         &MatchingAlgorithm::PayAsClear,
                         pay_as_clear_pricing,
                     )
-                    .await
-                    {
-                        error!("Clearing failed: {:?}", error);
-                    }
+                    .await?;
                 }
                 // The markets stay due and are retried on the next second.
                 Err(error) => error!("Failed to fetch the orders to clear: {:?}", error),
@@ -332,30 +306,51 @@ async fn run_clearing_schedule(
     }
 }
 
+fn new_market_cursors<'a>(
+    orders: &'a PreparedOrders,
+    markets: &HashMap<String, MarketWindow>,
+    last_discovery: u64,
+    now: u64,
+) -> HashMap<&'a str, u64> {
+    let mut cursors = HashMap::new();
+    for order in orders.by_order_id.values() {
+        if markets.contains_key(&order.market_id) {
+            continue;
+        }
+        // For a Submitted order, updated_at is the placement block time, unlike
+        // the client-supplied creation time. Without it, use first observation.
+        let placed_at = order.status_updated_at.as_ref()
+            .and_then(|time| datetime_to_epoch(time).ok())
+            .unwrap_or(now)
+            .min(now);
+        // The lower bound is exclusive: an order placed on the boundary counts.
+        let cursor = last_discovery.max(placed_at.saturating_sub(1));
+        let earliest = cursors.entry(order.market_id.as_str()).or_insert(cursor);
+        *earliest = (*earliest).min(cursor);
+    }
+    cursors
+}
+
 /// Adds the markets of `orders` that are not in `markets` yet.
 async fn discover_markets(
     offchain_storage_client: &OffchainStorageClient,
     orders: &PreparedOrders,
     markets: &mut HashMap<String, MarketWindow>,
-    checked_until: u64,
-) {
-    let unknown_market_ids: HashSet<&String> = orders
-        .open_bids
-        .iter()
-        .chain(orders.open_offers.iter())
-        .map(|order| &order.market_id)
-        .filter(|market_id| !markets.contains_key(*market_id))
-        .collect();
-
-    for market_id in unknown_market_ids {
+    last_discovery: u64,
+    now: u64,
+) -> bool {
+    let mut complete = true;
+    for (market_id, checked_until) in new_market_cursors(orders, markets, last_discovery, now) {
         let market = match offchain_storage_client.fetch_market(market_id).await {
             Ok(Some(market)) => market,
             Ok(None) => {
                 warn!("Market {} of an open order is not in the storage", market_id);
+                complete = false;
                 continue;
             }
             Err(error) => {
                 error!("Failed to fetch market {}: {:?}", market_id, error);
+                complete = false;
                 continue;
             }
         };
@@ -364,12 +359,13 @@ async fn discover_markets(
             datetime_to_epoch(&market.closing_time),
         ) {
             (Ok(opening_time), Ok(closing_time)) => {
+                if closing_time <= last_discovery { continue; }
                 info!(
                     "Market {} is open from {} to {}",
                     market_id, opening_time, closing_time
                 );
                 markets.insert(
-                    market_id.clone(),
+                    market_id.to_owned(),
                     MarketWindow {
                         opening_time,
                         closing_time,
@@ -383,6 +379,7 @@ async fn discover_markets(
             ),
         }
     }
+    complete
 }
 
 pub fn match_order_books(
@@ -491,78 +488,118 @@ pub fn partition_orders_by_market_slot(
         .collect()
 }
 
-pub async fn send_submit_matches_transaction(
-    evm_node_url: &str,
-    trade_matching_address: &str,
-    matching_engine_private_key: &str,
-    matches: Vec<MarketMatches>,
-    order_lookup: HashMap<String, DbOrderSchema>,
-) -> Result<()> {
-    if matches.is_empty() {
-        info!("No matches to submit");
-        return Ok(());
-    }
+#[derive(Default, Deserialize, Serialize)]
+struct MatchState {
+    markets: HashMap<String, MarketWindow>,
+    pending: Option<(SignedTransaction, HashMap<String, u64>)>,
+}
 
-    let trade_matching_address =
-        Address::from_str(trade_matching_address).map_err(|e| {
-            anyhow!(
-                "Invalid trade matching address '{}': {}",
-                trade_matching_address,
-                e
-            )
-        })?;
-    let evm_matches = to_evm_matches(matches, &order_lookup)?;
+pub struct MatchSubmitter {
+    contract: SubmitMatchesContract<ChainSigner>,
+    journal: Journal,
+    revision: i64,
+    state: MatchState,
+}
 
-    let provider = Provider::<Ws>::connect(evm_node_url).await?;
-    let chain_id = provider.get_chainid().await?.as_u64();
-    let wallet = matching_engine_private_key
-        .parse::<LocalWallet>()
-        .map_err(|e| anyhow!("Invalid matching engine private key: {}", e))?
-        .with_chain_id(chain_id);
-    let signer_address = wallet.address();
-    let client = std::sync::Arc::new(SignerMiddleware::new(provider, wallet));
-    let trade_matching =
-        SubmitMatchesContract::new(trade_matching_address, client.clone());
-
-    let operator_role = keccak256("OPERATOR_ROLE");
-    let has_role = trade_matching
-        .has_role(operator_role, signer_address)
-        .call()
-        .await?;
-    if !has_role {
-        warn!(
-            "Signer {:?} does not currently have OPERATOR_ROLE in TradeMatching",
-            signer_address
+impl MatchSubmitter {
+    pub async fn connect(
+        provider: Provider<Ws>,
+        address: &str,
+        key: &str,
+        storage: OffchainStorageClient,
+    ) -> Result<Self> {
+        let chain = provider.get_chainid().await?.as_u64();
+        let wallet = key.parse::<LocalWallet>()?.with_chain_id(chain);
+        let address: Address = address.parse()?;
+        let journal = Journal::new(
+            storage,
+            format!("matches:{chain}:{address:x}:{:x}", wallet.address()),
+        )?;
+        let (revision, state) = journal.read::<MatchState>().await?;
+        let contract = SubmitMatchesContract::new(
+            address,
+            std::sync::Arc::new(SignerMiddleware::new(provider, wallet)),
         );
+        let mut me = Self {
+            contract,
+            journal,
+            revision,
+            state: state.unwrap_or_default(),
+        };
+        me.reconcile().await?;
+        Ok(me)
     }
 
-    info!("Submitting {} matches to submitMatches", evm_matches.len());
-    let submit_matches_call = trade_matching.submit_matches(evm_matches);
-    let pending_tx = submit_matches_call.send().await?;
-    let tx_hash = pending_tx.tx_hash();
-    let receipt = pending_tx.await?;
+    async fn save(&mut self) -> Result<()> {
+        self.revision = self.journal.write(self.revision, Some(&self.state)).await?;
+        Ok(())
+    }
 
-    match receipt {
-        Some(receipt) => {
-            if receipt
-                .status
-                .map(|status| status.as_u64())
-                .unwrap_or_default()
-                != 1
-            {
-                return Err(anyhow!(
-                    "submitMatches transaction {:?} reverted with status {:?}",
-                    tx_hash,
-                    receipt.status
-                ));
+    fn advance(&mut self, rounds: HashMap<String, u64>) {
+        for (id, until) in rounds {
+            if let Some(window) = self.state.markets.get_mut(&id) {
+                window.checked_until = until;
             }
-            info!("submitMatches successful. tx={:?}", tx_hash);
-            Ok(())
         }
-        None => Err(anyhow!(
-            "submitMatches transaction {:?} dropped without receipt",
-            tx_hash
-        )),
+    }
+
+    async fn finish_rounds(&mut self, rounds: HashMap<String, u64>) -> Result<()> {
+        if rounds.is_empty() {
+            return Ok(());
+        }
+        self.advance(rounds);
+        self.save().await
+    }
+
+    async fn reconcile(&mut self) -> Result<()> {
+        let receipt = loop {
+            let Some((signed, _)) = &mut self.state.pending else { return Ok(()) };
+            match signed.reconcile(&self.contract.client()).await? {
+                primitives::recovery::transaction::Progress::Mined(receipt) => break receipt,
+                primitives::recovery::transaction::Progress::Displaced(replacement) => {
+                    *signed = replacement;
+                    self.save().await?;
+                }
+            }
+        };
+        let success = match receipt.status.map(|s| s.as_u64()) {
+            Some(1) => true,
+            Some(0) => false,
+            status => anyhow::bail!(
+                "Unknown receipt status {status:?} for {:?}",
+                receipt.transaction_hash
+            ),
+        };
+        let (_, rounds) = self.state.pending.take().unwrap();
+        if success {
+            self.advance(rounds);
+        }
+        self.save().await?;
+        anyhow::ensure!(
+            success,
+            "submitMatches transaction {:?} reverted",
+            receipt.transaction_hash
+        );
+        info!(
+            "submitMatches successful. tx={:?}",
+            receipt.transaction_hash
+        );
+        Ok(())
+    }
+
+    pub async fn submit(
+        &mut self,
+        matches: Vec<MarketMatches>,
+        orders: HashMap<String, DbOrderSchema>,
+        rounds: HashMap<String, u64>,
+    ) -> Result<()> {
+        anyhow::ensure!(self.state.pending.is_none(), "Unresolved match submission");
+        let matches = to_evm_matches(matches, &orders)?;
+        let tx = self.contract.submit_matches(matches).tx;
+        let signed = SignedTransaction::prepare(&self.contract.client(), tx).await?;
+        self.state.pending = Some((signed, rounds));
+        self.save().await?;
+        self.reconcile().await
     }
 }
 
@@ -608,6 +645,8 @@ async fn prepare_market_orders(body: Vec<EwdsOrderDto>) -> Result<PreparedOrders
     }
     let mut by_order_id: HashMap<String, DbOrderSchema> = HashMap::new();
 
+    let mut incomplete_markets: HashSet<_> =
+        excluded.iter().map(|(market, _)| market.clone()).collect();
     for ((market_id, time_slot), orders) in books {
         if excluded.contains(&(market_id.clone(), None))
             || excluded.contains(&(market_id.clone(), Some(time_slot)))
@@ -622,6 +661,7 @@ async fn prepare_market_orders(body: Vec<EwdsOrderDto>) -> Result<PreparedOrders
                 Err(error) => {
                     error!(order_id = %db_order.order_id, %market_id, %time_slot, %error, "Excluding book with invalid canonical order");
                     converted.clear();
+                    incomplete_markets.insert(market_id.clone());
                     break;
                 }
             }
@@ -636,6 +676,7 @@ async fn prepare_market_orders(body: Vec<EwdsOrderDto>) -> Result<PreparedOrders
     }
 
     Ok(PreparedOrders {
+        incomplete_markets,
         open_bids,
         open_offers,
         by_order_id,
@@ -651,7 +692,12 @@ async fn fetch_open_orders_from_orderbook_service(url: String) -> Result<Prepare
         return fetch_open_orders_via_ewds(url).await;
     }
 
-    let res = reqwest::get(url).await?.error_for_status()?;
+    let res = reqwest::Client::new()
+        .get(url)
+        .query(&[("chain_only", true)])
+        .send()
+        .await?
+        .error_for_status()?;
     debug!("Response: {:?} {}", res.version(), res.status());
     debug!("Headers: {:#?}\n", res.headers());
 
@@ -665,7 +711,8 @@ async fn fetch_open_orders_via_ewds(fallback_url: String) -> Result<PreparedOrde
 }
 
 async fn fetch_open_orders_via_ewds_query(fallback_url: String) -> Result<PreparedOrders, Error> {
-    let query_payload = parse_query_params_from_url(&fallback_url);
+    let mut query_payload = parse_query_params_from_url(&fallback_url);
+    query_payload["chainOnly"] = true.into();
     info!("Publishing EWDS orders.query request");
     let ewds_client = EwdsClient::from_env(
         "EWDS_MATCHING_ENGINE_CLIENT_ID",
