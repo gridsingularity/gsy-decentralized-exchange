@@ -20,7 +20,7 @@ fn order(id_value: u8, order_type: OrderEnum, market: u8, time_slot: u64) -> Ord
         status: OrderStatus::Submitted,
         market_id: id(market),
         time_slot,
-        creation_time: 1,
+        book_position: 1,
         energy: 1,
         energy_rate: 1,
         created_by: id(id_value),

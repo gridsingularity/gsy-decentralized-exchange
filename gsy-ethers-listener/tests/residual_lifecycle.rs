@@ -92,6 +92,7 @@ impl GsyEventHandler for OrderedHandler {
         &self,
         event: OrderPlacedFilter,
         block_timestamp: u64,
+        _: (u64, u64),
     ) -> Result<()> {
         // Allow later logs to queue while placement is being indexed.
         tokio::time::sleep(Duration::from_millis(10)).await;

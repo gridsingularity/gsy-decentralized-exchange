@@ -154,7 +154,7 @@ async fn seed_match_orders(app: &crate::helpers::TestApp) {
     };
     for (id, is_bid) in [(crate::helpers::entity_bytes(0x02), true), (crate::helpers::entity_bytes(0x03), false)] {
         handler
-            .handle_order_placed(order_placed_event(id, is_bid), 950)
+            .handle_order_placed(order_placed_event(id, is_bid), 950, (1, 0))
             .await
             .unwrap();
     }
@@ -718,7 +718,7 @@ async fn trade_matched_rejects_conflicting_details_without_publishing() {
         db: app.db_wrapper.clone(),
         event_publisher: None,
     }
-    .handle_order_placed(order_placed_event(crate::helpers::entity_bytes(0xff), true), 950)
+    .handle_order_placed(order_placed_event(crate::helpers::entity_bytes(0xff), true), 950, (1, 0))
     .await
     .unwrap();
 
@@ -962,7 +962,7 @@ async fn replay_resolves_missing_orders_without_rewinding_verified_orders() {
     };
     let event = trade_matched_event();
     let bid = order_placed_event(event.bid_id, true);
-    handler.handle_order_placed(bid.clone(), 950).await.unwrap();
+    handler.handle_order_placed(bid.clone(), 950, (1, 0)).await.unwrap();
     // A missing offer defers the match before any trade/status write.
     assert!(handler
         .handle_trade_matched(event.clone(), 1_100)
@@ -987,7 +987,7 @@ async fn replay_resolves_missing_orders_without_rewinding_verified_orders() {
     imported.status = OrderStatus::Cancelled;
     orders.insert_orders(vec![imported]).await.unwrap();
     handler
-        .handle_order_placed(order_placed_event(event.offer_id, false), 950)
+        .handle_order_placed(order_placed_event(event.offer_id, false), 950, (1, 0))
         .await
         .unwrap();
     handler
@@ -1005,7 +1005,7 @@ async fn replay_resolves_missing_orders_without_rewinding_verified_orders() {
         )
         .await
         .unwrap();
-    handler.handle_order_placed(bid, 950).await.unwrap();
+    handler.handle_order_placed(bid, 950, (1, 0)).await.unwrap();
     handler.handle_trade_matched(event, 1_100).await.unwrap();
     let orders = app.db_wrapper.orders().get_all_orders().await.unwrap();
     assert_eq!(orders.len(), 2);
@@ -1167,15 +1167,27 @@ async fn order_status_notifications_follow_consumed_orders_and_independent_resid
             event_publisher: None,
         };
         silent
-            .handle_order_placed(order_placed_event(other_id, !residual_is_bid), 950)
+            .handle_order_placed(order_placed_event(other_id, !residual_is_bid), 950, (1, 0))
             .await
             .unwrap();
         let mut parent = order_placed_event(parent_id, residual_is_bid);
         parent.energy = 30_000;
-        handler.handle_order_placed(parent, 960).await.unwrap();
+        handler.handle_order_placed(parent, 960, (1, 0)).await.unwrap();
         let messages = wait_for_gateway_messages(&server, 1).await;
         assert_order_status_event(&app, &messages, &[(parent_id, OrderStatus::Submitted)], 960)
             .await;
+
+        let mut residual = order_placed_event(crate::helpers::entity_bytes(0x07), residual_is_bid);
+        residual.energy = 10_000;
+        handler.handle_order_placed(residual, 1_100, (1, 0)).await.unwrap();
+        let messages = wait_for_gateway_messages(&server, 2).await;
+        assert_order_status_event(
+            &app,
+            &messages[1..],
+            &[(crate::helpers::entity_bytes(0x07), OrderStatus::Submitted)],
+            1_100,
+        )
+        .await;
 
         let mut matched_event = trade_matched_event();
         if residual_is_bid {
@@ -1184,7 +1196,7 @@ async fn order_status_notifications_follow_consumed_orders_and_independent_resid
             matched_event.residual_offer_id = crate::helpers::entity_bytes(0x07);
         }
         handler.handle_trade_matched(matched_event, 1_100).await.unwrap();
-        let messages = wait_for_gateway_messages(&server, 3).await;
+        let messages = wait_for_gateway_messages(&server, 4).await;
         let bid_status = if residual_is_bid {
             OrderStatus::PartiallyFilled
         } else {
@@ -1197,20 +1209,8 @@ async fn order_status_notifications_follow_consumed_orders_and_independent_resid
         };
         assert_order_status_event(
             &app,
-            &messages[1..],
+            &messages[2..],
             &[(crate::helpers::entity_bytes(0x02), bid_status), (crate::helpers::entity_bytes(0x03), offer_status)],
-            1_100,
-        )
-        .await;
-
-        let mut residual = order_placed_event(crate::helpers::entity_bytes(0x07), residual_is_bid);
-        residual.energy = 10_000;
-        handler.handle_order_placed(residual, 1_100).await.unwrap();
-        let messages = wait_for_gateway_messages(&server, 4).await;
-        assert_order_status_event(
-            &app,
-            &messages[3..],
-            &[(crate::helpers::entity_bytes(0x07), OrderStatus::Submitted)],
             1_100,
         )
         .await;
@@ -1301,7 +1301,7 @@ async fn market_closure_notifies_only_newly_expired_orders_in_that_market() {
             placed.market_id = crate::helpers::entity_bytes(0x09);
         }
         quiet_handler
-            .handle_order_placed(placed, 950)
+            .handle_order_placed(placed, 950, (1, 0))
             .await
             .unwrap();
         app.db_wrapper
@@ -1358,7 +1358,7 @@ async fn failed_order_indexing_does_not_publish_status_notifications() {
     let handler = evm_handler(&app, &server);
     let mut placed = order_placed_event(crate::helpers::entity_bytes(0x02), true);
     placed.preferred_trading_partner = crate::helpers::entity_bytes(0x99);
-    assert!(handler.handle_order_placed(placed, 950).await.is_err());
+    assert!(handler.handle_order_placed(placed, 950, (1, 0)).await.is_err());
     assert!(handler
         .handle_order_cancelled(
             OrderCancelledFilter {

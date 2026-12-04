@@ -16,7 +16,7 @@ fn order(id: &str, order_type: OrderEnum, energy: u64, energy_rate: u64) -> Orde
         status: OrderStatus::Submitted,
         market_id: "market".into(),
         time_slot: 1,
-        creation_time: 1,
+        book_position: 1,
         energy,
         energy_rate,
         created_by: id.into(),

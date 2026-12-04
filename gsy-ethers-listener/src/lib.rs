@@ -63,7 +63,9 @@ impl ChainEvent {
         let timestamp = self.block_timestamp;
         match self.decode()? {
             GsyContractsEvents::OrderPlacedFilter(event) => {
-                handler.handle_order_placed(event, timestamp).await
+                let meta = self.metadata()?;
+                let position = (meta.block_number.as_u64(), meta.log_index.as_u64());
+                handler.handle_order_placed(event, timestamp, position).await
             }
             GsyContractsEvents::OrderCancelledFilter(event) => {
                 handler.handle_order_cancelled(event, timestamp).await
@@ -119,6 +121,7 @@ pub trait GsyEventHandler: Send + Sync + 'static {
         &self,
         event: OrderPlacedFilter,
         block_timestamp: u64,
+        position: (u64, u64),
     ) -> Result<()>;
     async fn handle_order_cancelled(
         &self,

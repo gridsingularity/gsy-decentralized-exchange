@@ -213,7 +213,7 @@ mod tests {
             status: OrderStatus::Submitted,
             market_id: id(99),
             time_slot: 1,
-            creation_time: 1,
+            book_position: 1,
             energy,
             energy_rate: rate,
             created_by: id(owner),

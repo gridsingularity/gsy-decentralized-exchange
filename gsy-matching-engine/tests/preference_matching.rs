@@ -16,7 +16,7 @@ fn order(
         status: OrderStatus::Submitted,
         market_id: "market".into(),
         time_slot: 100,
-        creation_time: 90,
+        book_position: 90,
         energy: 10,
         energy_rate: rate,
         created_by: id.into(),
@@ -32,6 +32,38 @@ fn order(
 fn run(algorithm: &MatchingAlgorithm, bids: Vec<Order>, offers: Vec<Order>) -> Vec<BidOfferMatch> {
     let mut book = MatchingData::new("market".into(), 100, bids, offers).unwrap();
     algorithm.match_orders(&mut book).unwrap()
+}
+
+#[test]
+fn earlier_eligible_counterparty_wins_even_if_the_book_or_price_favors_the_later_one() {
+    for algorithm in [MatchingAlgorithm::PayAsBid, MatchingAlgorithm::PayAsClear] {
+        for competing_bids in [true, false] {
+            let (mut first, mut second, mut counter) = if competing_bids {
+                (order("first", OrderEnum::Bid, 20, Some("counter"), None),
+                 order("second", OrderEnum::Bid, 30, Some("counter"), None),
+                 order("counter", OrderEnum::Offer, 10, None, None))
+            } else {
+                (order("first", OrderEnum::Offer, 15, Some("counter"), None),
+                 order("second", OrderEnum::Offer, 10, Some("counter"), None),
+                 order("counter", OrderEnum::Bid, 20, None, None))
+            };
+            first.book_position = 1;
+            second.book_position = 2;
+            for position in [0, 3] {
+                counter.book_position = position;
+                let competitors = vec![second.clone(), first.clone()];
+                let pairs = if competing_bids {
+                    run(&algorithm, competitors, vec![counter.clone()])
+                } else {
+                    run(&algorithm, vec![counter.clone()], competitors)
+                };
+                assert_eq!(pairs.len(), 1);
+                assert_eq!(pairs[0].match_type, MatchType::Preferred);
+                let winner = if competing_bids { &pairs[0].bid } else { &pairs[0].offer };
+                assert_eq!(winner.created_by, "first");
+            }
+        }
+    }
 }
 
 #[test]

@@ -6,7 +6,7 @@ use primitives::ewds::dto::{order_status_to_ewds, order_type_to_ewds, EwdsOrderD
 use primitives::utils::{bytes16_to_uuid_string, epoch_to_rfc3339};
 use std::collections::HashMap;
 
-fn make_order(order_id: &str, market_id: &str, order_type: OrderEnum) -> EwdsOrderDto {
+pub(super) fn make_order(order_id: &str, market_id: &str, order_type: OrderEnum) -> EwdsOrderDto {
     EwdsOrderDto {
         order_id: order_id.to_string(),
         market_id: market_id.to_string(),
@@ -125,7 +125,7 @@ async fn imports_normalize_ids_and_reject_conflicts_before_writing() {
             app.db_wrapper.orders().get_all_orders().await.unwrap(),
             vec![stored.clone()]
         );
-        app.db_wrapper.orders().record_placement(&stored).await.unwrap();
+        app.db_wrapper.orders().record_placement(&stored, (1, 0)).await.unwrap();
         let placed: Vec<EwdsOrderDto> = query().send().await.unwrap().error_for_status().unwrap().json().await.unwrap();
         assert_eq!(placed.len(), 1);
         assert_eq!(placed[0].order_id, stored.order_id);

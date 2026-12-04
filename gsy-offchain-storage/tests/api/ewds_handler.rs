@@ -194,6 +194,39 @@ async fn orders_query_success() {
 }
 
 #[tokio::test]
+async fn chain_book_keeps_original_fifo_across_partial_fills_and_replay() {
+    let app = init_app().await;
+    let orders = app.db_wrapper.orders();
+    let market = bytes16_to_uuid_string(crate::helpers::entity_bytes(99));
+    let make = |n| {
+        let id = bytes16_to_uuid_string(crate::helpers::entity_bytes(n));
+        DbOrderSchema::try_from(crate::orders::make_order(&id, &market, OrderEnum::Bid)).unwrap()
+    };
+    let (parent, later, residual) = (make(1), make(2), make(3));
+    orders.record_placement(&later, (7, 2)).await.unwrap();
+    orders.record_placement(&parent, (7, 1)).await.unwrap();
+    orders.record_placement(&residual, (8, 0)).await.unwrap();
+    orders.mark_filled(&parent.order_id, true, ts(10)).await.unwrap();
+    orders.inherit_placement(&parent.order_id, &residual.order_id).await.unwrap();
+    orders.record_placement(&residual, (8, 0)).await.unwrap();
+
+    let client = reqwest::Client::new();
+    let http: Vec<serde_json::Value> = client.get(format!("{}/orders?chain_only=true", app.address))
+        .send().await.unwrap().error_for_status().unwrap().json().await.unwrap();
+    let server = mock_gateway().await;
+    handle_request(&app.db_wrapper, &client, &test_config(server.uri()),
+        envelope(EwdsOperation::OrdersQuery, "fifo", json!({"chainOnly": true})))
+        .await.unwrap();
+    let submitted = |rows: Vec<serde_json::Value>| rows.into_iter()
+        .filter(|row| row["orderStatus"] == "submitted")
+        .map(|row| row["orderId"].as_str().unwrap().to_string()).collect::<Vec<_>>();
+    let expected = [residual.order_id, later.order_id];
+    assert_eq!(submitted(http), expected);
+    assert_eq!(submitted(captured_data(&server).await), expected);
+    stop_app(app).await;
+}
+
+#[tokio::test]
 async fn orders_query_bad_payload_errors() {
     let app = init_app().await;
     let server = mock_gateway().await;

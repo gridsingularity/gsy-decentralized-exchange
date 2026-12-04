@@ -655,8 +655,8 @@ async fn prepare_market_orders(body: Vec<EwdsOrderDto>) -> Result<PreparedOrders
         }
         // Publish a book only after every active order has converted successfully.
         let mut converted = Vec::with_capacity(orders.len());
-        for db_order in orders {
-            match convert_db_order_to_canonical(&db_order) {
+        for (position, db_order) in orders.into_iter().enumerate() {
+            match convert_db_order_to_canonical(&db_order, position) {
                 Ok(order) => converted.push((order, db_order)),
                 Err(error) => {
                     error!(order_id = %db_order.order_id, %market_id, %time_slot, %error, "Excluding book with invalid canonical order");
@@ -783,38 +783,27 @@ fn convert_attributes(
         .transpose()
 }
 
-fn convert_db_order_to_canonical(order: &DbOrderSchema) -> Result<Order> {
+fn convert_db_order_to_canonical(order: &DbOrderSchema, book_position: usize) -> Result<Order> {
     let order_id = normalize_entity_id("order_id", &order.order_id)?;
     let market_id = normalize_entity_id("market_id", &order.market_id)?;
     let created_by = validate_offchain_actor_id(&order.created_by)?;
     let time_slot = datetime_to_epoch(&order.time_slot)?;
-    let creation_time = datetime_to_epoch(&order.creation_time)?;
-    Ok(match order.order_type {
-        OrderEnum::Bid => Order {
-            created_by,
-            order_id,
-            order_type: OrderEnum::Bid,
-            status: order.status.clone(),
-            market_id,
-            time_slot,
-            creation_time,
-            energy: (order.energy_kWh * NODE_FLOAT_SCALING_FACTOR).round() as u64,
-            energy_rate: (order.energy_rate * NODE_FLOAT_SCALING_FACTOR).round() as u64,
-            requirements: convert_requirements(order.requirements.as_ref())?,
-            attributes: None,
-        },
-        OrderEnum::Offer => Order {
-            order_id,
-            order_type: order.order_type.clone(),
-            status: order.status.clone(),
-            created_by,
-            market_id,
-            time_slot,
-            creation_time,
-            energy: (order.energy_kWh * NODE_FLOAT_SCALING_FACTOR).round() as u64,
-            energy_rate: (order.energy_rate * NODE_FLOAT_SCALING_FACTOR).round() as u64,
-            requirements: convert_requirements(order.requirements.as_ref())?,
-            attributes: convert_attributes(order.attributes.as_ref())?,
+    datetime_to_epoch(&order.creation_time)?;
+    Ok(Order {
+        order_id,
+        order_type: order.order_type.clone(),
+        status: order.status.clone(),
+        created_by,
+        market_id,
+        time_slot,
+        book_position,
+        energy: (order.energy_kWh * NODE_FLOAT_SCALING_FACTOR).round() as u64,
+        energy_rate: (order.energy_rate * NODE_FLOAT_SCALING_FACTOR).round() as u64,
+        requirements: convert_requirements(order.requirements.as_ref())?,
+        attributes: if order.order_type == OrderEnum::Offer {
+            convert_attributes(order.attributes.as_ref())?
+        } else {
+            None
         },
     })
 }

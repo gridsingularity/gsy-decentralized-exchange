@@ -33,7 +33,7 @@ mod tests {
             status: OrderStatus::Submitted,
             market_id: "0x00000000000000000000000000000001".to_string(),
             time_slot: 1_000,
-            creation_time: 900,
+            book_position: 900,
             energy,
             energy_rate,
             created_by: format!("actor-{id}"),

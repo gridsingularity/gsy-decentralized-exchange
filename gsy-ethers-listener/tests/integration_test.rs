@@ -36,7 +36,7 @@ impl GsyEventHandler for MockHandler {
     ) -> Result<()> {
         Ok(())
     }
-    async fn handle_order_placed(&self, event: OrderPlacedFilter, _: u64) -> Result<()> {
+    async fn handle_order_placed(&self, event: OrderPlacedFilter, _: u64, _: (u64, u64)) -> Result<()> {
         let mut store = self.received_hashes.lock().unwrap();
         store.push(event.order_id);
         Ok(())

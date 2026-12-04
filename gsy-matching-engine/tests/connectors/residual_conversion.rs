@@ -26,7 +26,7 @@ fn match_book(
 ) -> (Vec<BidOfferMatch>, HashMap<String, DbOrderSchema>) {
     let (bids, offers) = orders
         .iter()
-        .map(|order| convert_db_order_to_canonical(order).unwrap())
+        .map(|order| convert_db_order_to_canonical(order, 0).unwrap())
         .partition(|order| order.order_type == OrderEnum::Bid);
     let mut book = MatchingData::new(orders[0].market_id.clone(), 100, bids, offers).unwrap();
     let matches = algorithm.match_orders(&mut book).unwrap();
@@ -49,7 +49,7 @@ fn preserves_offer_requirements_and_attributes_during_conversion() {
         energy_type: EnergyType::Pv,
     });
 
-    let converted = convert_db_order_to_canonical(&offer).unwrap();
+    let converted = convert_db_order_to_canonical(&offer, 0).unwrap();
     assert_eq!(
         converted.requirements,
         Some(Requirements {
@@ -66,7 +66,7 @@ fn preserves_offer_requirements_and_attributes_during_conversion() {
     );
 
     offer.requirements.as_mut().unwrap().trading_partner_id = Some(" padded-id".to_string());
-    assert!(convert_db_order_to_canonical(&offer).is_err());
+    assert!(convert_db_order_to_canonical(&offer, 0).is_err());
 }
 
 #[test]
@@ -298,7 +298,7 @@ fn keeps_requirements_of_bids_and_offers() {
             preferred_energy_rate: Some(12.0),
         });
 
-        let canonical = convert_db_order_to_canonical(&order).unwrap();
+        let canonical = convert_db_order_to_canonical(&order, 0).unwrap();
 
         let requirements = canonical
             .requirements

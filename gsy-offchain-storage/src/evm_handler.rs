@@ -302,6 +302,7 @@ impl GsyEventHandler for OffchainStorageEvmHandler {
         &self,
         event: OrderPlacedFilter,
         block_timestamp: u64,
+        position: (u64, u64),
     ) -> Result<()> {
         let block_timestamp = epoch_to_datetime(block_timestamp)?;
         info!(
@@ -351,7 +352,7 @@ impl GsyEventHandler for OffchainStorageEvmHandler {
 
         self.db
             .orders()
-            .record_placement(&schema)
+            .record_placement(&schema, position)
             .await
             .with_context(|| format!("Failed to insert order {} into DB", order_id_str))?;
 
@@ -433,13 +434,13 @@ impl GsyEventHandler for OffchainStorageEvmHandler {
             .await
             .with_context(|| format!("Failed to index trade {} into DB", trade_hash))?;
 
-        for (order_id, partial) in [
-            (&trade.bid_hash, trade.residual_bid_id.is_some()),
-            (&trade.offer_hash, trade.residual_offer_id.is_some()),
+        for (order_id, residual) in [
+            (&trade.bid_hash, trade.residual_bid_id.as_deref()),
+            (&trade.offer_hash, trade.residual_offer_id.as_deref()),
         ] {
             self.db
                 .orders()
-                .mark_filled(order_id, partial, block_timestamp)
+                .mark_filled(order_id, residual.is_some(), block_timestamp)
                 .await
                 .with_context(|| {
                     format!(
@@ -447,6 +448,9 @@ impl GsyEventHandler for OffchainStorageEvmHandler {
                         order_id, trade_hash
                     )
                 })?;
+            if let Some(residual) = residual {
+                self.db.orders().inherit_placement(order_id, residual).await?;
+            }
         }
 
         info!("Trade persisted and orders updated.");
