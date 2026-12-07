@@ -22,7 +22,7 @@ abigen!(
         function lastEnergySourcePreference() external view returns (uint8)
         function lastEnergyType() external view returns (uint8)
         function lastIsBid() external view returns (bool)
-        function lastPreferredTradingPartner() external view returns (bytes16)
+        function lastPartnerCount() external view returns (uint256)
         function lastPreferredEnergyRate() external view returns (uint64)
     ]"#
 );
@@ -94,10 +94,10 @@ async fn test_publish_orders_calls_evm_order_registry() {
                 uint64 creationTime;
                 uint64 energy;
                 uint64 energyRate;
-                uint8 energySourcePreference;
+                uint8 energySourceMask;
                 uint8 energyType;
                 bool isBid;
-                bytes16 preferredTradingPartner;
+                bytes16[] preferredTradingPartners;
                 uint64 preferredEnergyRate;
             }
 
@@ -107,17 +107,17 @@ async fn test_publish_orders_calls_evm_order_registry() {
             uint8 public lastEnergySourcePreference;
             uint8 public lastEnergyType;
             bool public lastIsBid;
-            bytes16 public lastPreferredTradingPartner;
+            uint256 public lastPartnerCount;
             uint64 public lastPreferredEnergyRate;
 
             function placeOrder(OrderParams calldata params) external {
                 placedCount += 1;
                 lastCreatedBy = params.createdBy;
                 lastMarketId = params.marketId;
-                lastEnergySourcePreference = params.energySourcePreference;
+                lastEnergySourcePreference = params.energySourceMask;
                 lastEnergyType = params.energyType;
                 lastIsBid = params.isBid;
-                lastPreferredTradingPartner = params.preferredTradingPartner;
+                lastPartnerCount = params.preferredTradingPartners.length;
                 lastPreferredEnergyRate = params.preferredEnergyRate;
             }
         }
@@ -194,11 +194,11 @@ async fn test_publish_orders_calls_evm_order_registry() {
     assert!(!mock_contract.last_is_bid().call().await.unwrap());
     assert_eq!(
         mock_contract
-            .last_preferred_trading_partner()
+            .last_partner_count()
             .call()
             .await
             .unwrap(),
-        [0; 16]
+        U256::zero()
     );
     assert_eq!(
         mock_contract
@@ -318,10 +318,10 @@ async fn test_publish_orders_returns_error_when_contract_reverts() {
                 uint64 creationTime;
                 uint64 energy;
                 uint64 energyRate;
-                uint8 energySourcePreference;
+                uint8 energySourceMask;
                 uint8 energyType;
                 bool isBid;
-                bytes16 preferredTradingPartner;
+                bytes16[] preferredTradingPartners;
                 uint64 preferredEnergyRate;
             }
 

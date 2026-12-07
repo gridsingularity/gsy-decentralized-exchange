@@ -170,7 +170,7 @@ async fn unidentified_market_aborts_the_cycle() {
 #[tokio::test]
 async fn matching_keeps_offchain_partners_without_id_service_requests() {
     let mut body = books();
-    body[4].preferred_trading_partner = Some("facility-a".into());
+    body[4].preferred_trading_partners = vec!["facility-a".into()];
     assert!(prepare_market_orders(body).await.is_ok());
 }
 

@@ -50,10 +50,10 @@ describe("OrderRegistry", function () {
       creationTime: 900,
       energy: 100,
       energyRate: 50,
-      energySourcePreference: ENERGY_TYPE_GREEN,
+      energySourceMask: ENERGY_TYPE_GREEN,
       energyType: ENERGY_TYPE_NONE,
       isBid: ORDER_TYPE_BID,
-      preferredTradingPartner: bytes16Id("actor:preferred-partner"),
+      preferredTradingPartners: [bytes16Id("actor:preferred-partner")],
       preferredEnergyRate: 45,
     };
 
@@ -86,21 +86,33 @@ describe("OrderRegistry", function () {
         baseOrder.creationTime,
         baseOrder.energy,
         baseOrder.energyRate,
-        baseOrder.energySourcePreference,
+        baseOrder.energySourceMask,
         baseOrder.energyType,
         baseOrder.isBid,
-        baseOrder.preferredTradingPartner,
+        baseOrder.preferredTradingPartners,
         baseOrder.preferredEnergyRate,
       );
 
     expect(await registry.getStatus(baseOrder.orderId)).to.equal(1); // Open
     const storedOrder = await registry.getOrder(baseOrder.orderId);
-    expect(storedOrder.preferredTradingPartner).to.equal(
-      baseOrder.preferredTradingPartner,
+    expect(storedOrder.preferredTradingPartners).to.deep.equal(
+      baseOrder.preferredTradingPartners,
     );
     expect(storedOrder.preferredEnergyRate).to.equal(
       baseOrder.preferredEnergyRate,
     );
+  });
+
+  it("Should reject unsupported source bits and malformed partner sets", async function () {
+    const { registry, communityClient, baseOrder } = await loadFixture(deployRegistryFixture);
+    const [a, b] = [bytes16Id("owner-a"), bytes16Id("owner-b")].sort();
+    for (const preferences of [
+      { energySourceMask: 32 }, { preferredTradingPartners: [ZERO_BYTES16] },
+      { preferredTradingPartners: [a, a] }, { preferredTradingPartners: [b, a] },
+    ]) {
+      await expect(registry.connect(communityClient).placeOrder({ ...baseOrder, ...preferences }))
+        .to.be.revertedWithCustomError(registry, "InvalidOrderParams");
+    }
   });
 
   it("Should revert if market is closed", async function () {
@@ -314,7 +326,7 @@ describe("OrderRegistry", function () {
     await expect(
       registry
         .connect(communityClient)
-        .placeOrder({ ...baseOrder, energySourcePreference: 99 }),
+        .placeOrder({ ...baseOrder, energySourceMask: 99 }),
     ).to.be.revertedWithCustomError(registry, "InvalidOrderParams");
 
     await expect(

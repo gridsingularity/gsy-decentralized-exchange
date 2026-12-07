@@ -1,5 +1,7 @@
 # EWDS Data Contracts (Intelligent Ontology Alignment)
 
+The v2 order payload keeps the ontology property names but replaces scalar preferences with unique arrays. Omit a list or send `[]` for no preference; null, scalar values, duplicates and the source `NONE` are not accepted. Coordinate the FOS/gateway schema cutover and contract redeployment; use fresh order storage and drain pending v1 submissions before switching.
+
 ## Purpose
 
 This page translates the Intelligent ontology schemas into concrete JSON data
@@ -22,7 +24,7 @@ The shared order schema serves both submissions and status notifications.
 Lifecycle notifications contain lowercase UUID order IDs and the original
 off-chain owner ID in `createdBy`; rejections retain the submitted identifiers. FOS must
 correlate equivalent order IDs by their 16 bytes, not their spelling.
-`preferredTradingPartner` remains an off-chain identity, even when hex-shaped.
+`preferredTradingPartner` contains original off-chain owner IDs, even when hex-shaped.
 
 Off-chain facility, owner and community IDs are not required to be UUIDs. All nonempty,
 unpadded strings are preserved exactly and remain case-sensitive, including
@@ -72,7 +74,7 @@ Schema files are versioned in:
 
 Primary files:
 
-- `int.order.schema.v1.json`
+- `int.order.schema.v2.json`
 - `int.community.schema.v1.json`
 - `int.trade.schema.v1.json`
 - `int.clearing-result.schema.v1.json`
@@ -81,7 +83,7 @@ Primary files:
 - `int.market.schema.v1.json`
 - `int.market-time-series.schema.v1.json`
 - `int.orders.query.request.v1.json`
-- `int.orders.query.response.v1.json`
+- `int.orders.query.response.v2.json`
 - `int.trades.query.request.v1.json`
 - `int.trades.query.response.v1.json`
 - `int.markets.query.request.v1.json`
@@ -100,7 +102,7 @@ Primary files:
 - `int.facility.event.v1.json`
 - `int.site.event.v1.json`
 - `int.community.event.v1.json`
-- `int.order.event.v1.json`
+- `int.order.event.v2.json`
 - `int.trade.event.v1.json`
 - `int.clearing-result.event.v1.json`
 - `int.market.event.v1.json`
@@ -116,7 +118,7 @@ operation names for readability and service routing:
 | DDHub topic | Payload operation | Schema file |
 |---|---|---|
 | `ordersQuery` | `orders.query` | `int.orders.query.request.v1.json` |
-| `ordersQueryResponse` | response envelope | `int.orders.query.response.v1.json` |
+| `ordersQueryResponse` | response envelope | `int.orders.query.response.v2.json` |
 | `tradesQuery` | `trades.query` | `int.trades.query.request.v1.json` |
 | `tradesQueryResponse` | response envelope | `int.trades.query.response.v1.json` |
 | `marketsQuery` | `markets.query` | `int.markets.query.request.v1.json` |
@@ -130,8 +132,8 @@ operation names for readability and service routing:
 | `facility` | `facility.event` | `int.facility.event.v1.json` |
 | `site` | `site.event` | `int.site.event.v1.json` |
 | `community` | `community.event` | `int.community.event.v1.json` |
-| `order` | `order.event` | `int.order.event.v1.json` |
-| `order` | `orderStatus.event` | `int.order.event.v1.json` |
+| `order` | `order.event` | `int.order.event.v2.json` |
+| `order` | `orderStatus.event` | `int.order.event.v2.json` |
 | `trade` | `trade.event` | `int.trade.event.v1.json` |
 | `clearingResult` | `clearingResult.event` | `int.clearing-result.event.v1.json` |
 | `market` | `market.event` | `int.market.event.v1.json` |
@@ -244,7 +246,9 @@ For an `order.event`, the community client builds the
 | `timeSlot`, `creationTime` | `timeSlot`, `creationTime` as epoch seconds |
 | `energy`, `energyRate` | `quantity`, `priceLimit` × 10 000, rounded |
 | `isBid` | `orderType` is `bid` |
-| `energySourcePreference`, `preferredTradingPartner`, `preferredEnergyRate` | requirements for bids and offers (`energySourcePreference`, registered preferred owner hashed locally, `preferredEnergyRate` × 10 000) |
+| `energySourceMask` | `energySourcePreference`: GREEN=1, PV=2, HYDRO=4, BIOMASS=8, BATTERY=16; combine the listed bits |
+| `preferredTradingPartners` | Each listed owner hashed locally, then sorted by pseudonym; the input list is not ranked |
+| `preferredEnergyRate` | One rate for the whole order, scaled by 10 000 |
 | `energyType` | the offer attributes (`energyType`) |
 
 Order and market IDs represent bytes16, not bytes32. `createdBy` and preferred

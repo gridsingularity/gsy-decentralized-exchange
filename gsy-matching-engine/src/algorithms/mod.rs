@@ -84,7 +84,7 @@ impl MatchingData {
                 } else {
                     (&mut **resting, &mut *arriving)
                 };
-                if let Some(rate) = preferred_trading_partner_matching_rate(bid, offer) {
+                if let Some(rate) = preferred_matching_rate(bid, offer) {
                     let energy = bid.energy.min(offer.energy);
                     matches.push(fill_order_pair(bid, offer, energy, rate, MatchType::Preferred));
                 }
@@ -194,19 +194,27 @@ fn fill_order_pair(
     matched
 }
 
-fn preferred_trading_partner_matching_rate(bid: &Order, offer: &Order) -> Option<u64> {
-    let bid_partner = bid
+fn preferred_matching_rate(bid: &Order, offer: &Order) -> Option<u64> {
+    let bid_partners = bid
         .requirements
         .as_ref()
-        .and_then(|requirements| requirements.trading_partner_id.as_deref());
-    let offer_partner = offer
+        .map_or(&[][..], |r| &r.trading_partner_ids);
+    let offer_partners = offer
         .requirements
         .as_ref()
-        .and_then(|requirements| requirements.trading_partner_id.as_deref());
-
-    if (bid_partner.is_none() && offer_partner.is_none())
-        || bid_partner.is_some_and(|partner| partner != offer.created_by)
-        || offer_partner.is_some_and(|partner| partner != bid.created_by)
+        .map_or(&[][..], |r| &r.trading_partner_ids);
+    let sources = bid
+        .requirements
+        .as_ref()
+        .map_or(&[][..], |r| &r.energy_sources);
+    if (bid_partners.is_empty() && offer_partners.is_empty() && sources.is_empty())
+        || (!bid_partners.is_empty() && !bid_partners.contains(&offer.created_by))
+        || (!offer_partners.is_empty() && !offer_partners.contains(&bid.created_by))
+        || (!sources.is_empty()
+            && !offer
+                .attributes
+                .as_ref()
+                .is_some_and(|a| sources.contains(&a.energy_type)))
         || bid.created_by == offer.created_by
     {
         return None;

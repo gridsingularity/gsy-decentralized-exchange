@@ -245,7 +245,7 @@ async fn verify_rejection_notification(world: &mut MyWorld) {
     let mut cross_community = order_dto(world, "alice", true, 1.0, 20.0);
     cross_community.created_by = foreign_owner;
     let mut unknown_partner = order_dto(world, "alice", true, 1.0, 20.0);
-    unknown_partner.preferred_trading_partner = Some("unregistered-partner-owner".into());
+    unknown_partner.preferred_trading_partners = vec!["unregistered-partner-owner".into()];
     let orders = [unknown_market, unknown_facility, cross_community, unknown_partner];
     EwdsClient::from_env("EWDS_E2E_CLIENT_ID", "gsye2e", 60_000)
         .publish_event(&event(EwdsEventType::Order, orders.clone()))
@@ -382,13 +382,13 @@ fn order_dto(
         time_slot: epoch_to_rfc3339(world.target_delivery_time),
         quantity,
         price_limit,
-        energy_source_preference: None,
+        energy_source_preferences: vec![],
         energy_type: None,
         created_by: user_name.to_string(),
         creation_time: epoch_to_rfc3339(get_current_timestamp_in_secs()),
         updated_at: None,
         reject_reason: None,
-        preferred_trading_partner: None,
+        preferred_trading_partners: vec![],
         preferred_energy_rate: None,
     }
 }
@@ -427,8 +427,8 @@ async fn publish_order_event(world: &mut MyWorld, buyer_name: String, seller_nam
             order.created_by
         );
         assert_eq!(
-            stored.requirements.as_ref().and_then(|value| value.trading_partner_id.clone()),
-            order.preferred_trading_partner.clone()
+            stored.requirements.as_ref().map(|value| value.trading_partner_ids.clone()).unwrap_or_default(),
+            order.preferred_trading_partners.clone()
         );
     }
 

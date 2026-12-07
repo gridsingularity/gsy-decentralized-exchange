@@ -305,11 +305,10 @@ There is no reindexing tool. See the
   EWDS `invalid_request`. Storage read failures return HTTP 500 or EWDS
   `STORAGE_UNAVAILABLE`, never a partial list. A malformed stored document blocks
   queries that select it until corrected; the error is logged with query context.
-- The preferred trading partner of a bid or an offer is stored in its
-  requirements (`requirements.trading_partner_id`) as the original off-chain
-  partner owner ID; attributes carry no partner.
-  The community client checks the partner is a registered owner with a facility
-  and derives its keyed hash locally before contract submission. Partner market
+- Each bid or offer stores its preferred owners in
+  `requirements.trading_partner_ids` as original off-chain identities. The
+  community client checks every owner has a registered facility and derives
+  all partner hashes locally before contract submission. Partner market
   eligibility is unchanged. Topology ingestion registers the mappings; the
   event indexer uses the ID mapping collection to recover the
   owner IDs. The matcher compares those exact off-chain identities and derives

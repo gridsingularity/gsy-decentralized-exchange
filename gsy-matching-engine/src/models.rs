@@ -2,8 +2,8 @@ use primitives::db_api_schema::orders::{EnergyType, OrderEnum, OrderStatus};
 
 #[derive(Debug, Clone, PartialEq)]
 pub struct Requirements {
-    pub trading_partner_id: Option<String>,
-    pub energy_type: Option<EnergyType>,
+    pub trading_partner_ids: Vec<String>,
+    pub energy_sources: Vec<EnergyType>,
     pub preferred_energy_rate: Option<u64>,
 }
 

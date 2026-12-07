@@ -69,8 +69,8 @@ mod tests {
         let mut offer = order("offer", OrderEnum::Offer, 100, 45);
         offer.created_by = "0xbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb".to_string();
         bid.requirements = Some(Requirements {
-            trading_partner_id: Some(offer.created_by.clone()),
-            energy_type: None,
+            trading_partner_ids: vec![offer.created_by.clone()],
+            energy_sources: vec![],
             preferred_energy_rate: Some(45),
         });
         let mut data =
@@ -94,8 +94,8 @@ mod tests {
                 let mut bid = order("bid", OrderEnum::Bid, bid_energy, 50);
                 let offer = order("offer", OrderEnum::Offer, offer_energy, 45);
                 bid.requirements = Some(Requirements {
-                    trading_partner_id: Some(offer.created_by.clone()),
-                    energy_type: None,
+                    trading_partner_ids: vec![offer.created_by.clone()],
+                    energy_sources: vec![],
                     preferred_energy_rate: Some(45),
                 });
                 let mut data = MatchingData::new(
@@ -138,8 +138,8 @@ mod tests {
         let mut offer = order("offer", OrderEnum::Offer, 100, 40);
         offer.created_by = "0xbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb".to_string();
         bid.requirements = Some(Requirements {
-            trading_partner_id: Some(offer.created_by.clone()),
-            energy_type: None,
+            trading_partner_ids: vec![offer.created_by.clone()],
+            energy_sources: vec![],
             preferred_energy_rate: Some(35),
         });
         let mut data =

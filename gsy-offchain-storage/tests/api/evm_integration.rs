@@ -23,7 +23,7 @@ use tempfile::TempDir;
 abigen!(
     MockEmitter,
     r#"[
-        event OrderPlaced(bytes16 indexed orderId, bytes16 indexed createdBy, bytes16 indexed marketId, uint64 timeSlot, uint64 creationTime, uint64 energy, uint64 energyRate, uint8 energySourcePreference, uint8 energyType, bool isBid, bytes16 preferredTradingPartner, uint64 preferredEnergyRate)
+        event OrderPlaced(bytes16 indexed orderId, bytes16 indexed createdBy, bytes16 indexed marketId, uint64 timeSlot, uint64 creationTime, uint64 energy, uint64 energyRate, uint8 energySourceMask, uint8 energyType, bool isBid, bytes16[] preferredTradingPartners, uint64 preferredEnergyRate)
         function emitOrderPlaced(bytes16 orderId, bytes16 createdBy, uint64 energy, uint64 rate) external
         function emitNewMarket(bytes16 communityId, uint64 closingTime) external
     ]"#
@@ -279,10 +279,10 @@ async fn test_order_listener_rejects_unknown_partner_mapping() {
         creation_time: 900,
         energy: 10000,
         energy_rate: 5000,
-        energy_source_preference: 0,
+        energy_source_mask: 0,
         energy_type: 0,
         is_bid: true,
-        preferred_trading_partner: [0x11; 16],
+        preferred_trading_partners: vec![[0x11; 16]],
         preferred_energy_rate: 4000,
     };
     let error = handler.handle_order_placed(event, 950, (1, 0)).await.unwrap_err();
@@ -339,9 +339,10 @@ async fn test_evm_order_listener_persists_to_db() {
             function emitNewMarket(bytes16 communityId, uint64 closingTime) external {
                 emit NewMarketCreated(bytes16(0x01010101010141018101010101010101), communityId, uint64(block.timestamp), closingTime, 1000, 1900, 0, 0, uint64(block.timestamp));
             }
-            event OrderPlaced(bytes16 indexed orderId, bytes16 indexed createdBy, bytes16 indexed marketId, uint64 timeSlot, uint64 creationTime, uint64 energy, uint64 energyRate, uint8 energySourcePreference, uint8 energyType, bool isBid, bytes16 preferredTradingPartner, uint64 preferredEnergyRate);
+            event OrderPlaced(bytes16 indexed orderId, bytes16 indexed createdBy, bytes16 indexed marketId, uint64 timeSlot, uint64 creationTime, uint64 energy, uint64 energyRate, uint8 energySourceMask, uint8 energyType, bool isBid, bytes16[] preferredTradingPartners, uint64 preferredEnergyRate);
             function emitOrderPlaced(bytes16 orderId, bytes16 createdBy, uint64 energy, uint64 rate) external {
                 // Emit representative order metadata so indexing is verified end-to-end.
+                bytes16[] memory partners = new bytes16[](1); partners[0] = hex"11111111111111111111111111111111";
                 emit OrderPlaced(
                     orderId,
                     createdBy,
@@ -353,7 +354,7 @@ async fn test_evm_order_listener_persists_to_db() {
                     1,
                     2,
                     true,
-                    hex"11111111111111111111111111111111",
+                    partners,
                     110000
                 );
             }
@@ -525,15 +526,13 @@ async fn test_evm_order_listener_persists_to_db() {
                 order
                     .requirements
                     .as_ref()
-                    .and_then(|requirements| requirements.energy_type.clone()),
-                Some(EnergyType::Green)
+                    .map(|r| r.energy_sources.as_slice()).unwrap_or_default(), [EnergyType::Green]
             );
             assert_eq!(
                 order
                     .requirements
                     .as_ref()
-                    .and_then(|requirements| requirements.trading_partner_id.as_deref()),
-                Some("00112233-4455-6677-8899-aabbccddeeff")
+                    .map(|requirements| requirements.trading_partner_ids.as_slice()).unwrap_or_default(), ["00112233-4455-6677-8899-aabbccddeeff"]
             );
             assert_eq!(
                 order
@@ -597,10 +596,10 @@ fn placed_order(order_id: [u8; 16], is_bid: bool, energy: u64) -> OrderPlacedFil
         creation_time: 900,
         energy,
         energy_rate: 5000,
-        energy_source_preference: 0,
+        energy_source_mask: 0,
         energy_type: 0,
         is_bid,
-        preferred_trading_partner: [0; 16],
+        preferred_trading_partners: vec![],
         preferred_energy_rate: 0,
     }
 }

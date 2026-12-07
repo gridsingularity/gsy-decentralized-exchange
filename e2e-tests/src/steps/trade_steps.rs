@@ -49,7 +49,7 @@ type EvmOrderParamsTuple = (
     u8,
     u8,
     bool,
-    [u8; 16],
+    Vec<[u8; 16]>,
     u64,
 );
 
@@ -80,10 +80,10 @@ abigen!(
                 {"name": "creationTime", "type": "uint64"},
                 {"name": "energy", "type": "uint64"},
                 {"name": "energyRate", "type": "uint64"},
-                {"name": "energySourcePreference", "type": "uint8"},
+                {"name": "energySourceMask", "type": "uint8"},
                 {"name": "energyType", "type": "uint8"},
                 {"name": "isBid", "type": "bool"},
-                {"name": "preferredTradingPartner", "type": "bytes16"},
+                {"name": "preferredTradingPartners", "type": "bytes16[]"},
                 {"name": "preferredEnergyRate", "type": "uint64"}
             ]}]
         },
@@ -112,10 +112,10 @@ abigen!(
                         {"name": "creationTime", "type": "uint64"},
                         {"name": "energy", "type": "uint64"},
                         {"name": "energyRate", "type": "uint64"},
-                        {"name": "energySourcePreference", "type": "uint8"},
+                        {"name": "energySourceMask", "type": "uint8"},
                         {"name": "energyType", "type": "uint8"},
                         {"name": "isBid", "type": "bool"},
-                        {"name": "preferredTradingPartner", "type": "bytes16"},
+                        {"name": "preferredTradingPartners", "type": "bytes16[]"},
                         {"name": "preferredEnergyRate", "type": "uint64"}
                     ]
                 }
@@ -514,10 +514,7 @@ async fn prepare_order(
     let actor_id = primitives::utils::hex_to_bytes16(&derive_onchain_id(owner_id)).unwrap();
     let order_id_bytes = *Uuid::new_v4().as_bytes();
     let mut requirements = requirements;
-    if let Some(partner) = requirements
-        .as_mut()
-        .and_then(|r| r.trading_partner_id.as_mut())
-    {
+    for partner in requirements.iter_mut().flat_map(|r| &mut r.trading_partner_ids) {
         if world.users.contains_key(partner.as_str()) {
             let partner_facility = world.facility_id_for_market_user(market_id, partner);
             *partner = facility_owner_mapping
@@ -527,10 +524,7 @@ async fn prepare_order(
         }
     }
     let mut resolved_requirements = requirements.clone();
-    if let Some(partner) = resolved_requirements
-        .as_mut()
-        .and_then(|r| r.trading_partner_id.as_mut())
-    {
+    for partner in resolved_requirements.iter_mut().flat_map(|r| &mut r.trading_partner_ids) {
         assert!(
             facility_owner_mapping.values().any(|owner| owner == partner),
             "Unregistered preferred owner"
@@ -548,10 +542,10 @@ async fn prepare_order(
         creation_time,
         (energy * NODE_FLOAT_SCALING_FACTOR).round() as u64,
         (energy_rate * NODE_FLOAT_SCALING_FACTOR).round() as u64,
-        metadata.energy_source_preference,
+        metadata.energy_source_mask,
         metadata.energy_type,
         is_bid,
-        metadata.preferred_trading_partner,
+        metadata.preferred_trading_partners,
         metadata.preferred_energy_rate,
     );
 
@@ -573,7 +567,7 @@ impl PreparedOrder {
             world.community_client_wallet(),
         ));
         let registry = OrderRegistryContract::new(world.order_registry_address, signer);
-        let call = registry.place_order(self.params);
+        let call = registry.place_order(self.params.clone());
         let receipt = call
             .send()
             .await
@@ -880,8 +874,8 @@ async fn submit_preferred_partner_bid(
     partner_name: String,
 ) {
     let requirements = DbRequirements {
-        trading_partner_id: Some(partner_name.clone()),
-        energy_type: None,
+        trading_partner_ids: vec![partner_name.clone()],
+        energy_sources: vec![],
         preferred_energy_rate: Some(preferred_rate),
     };
 
@@ -930,8 +924,8 @@ async fn submit_preferred_partner_offer(
     partner_name: String,
 ) {
     let requirements = DbRequirements {
-        trading_partner_id: Some(partner_name.clone()),
-        energy_type: None,
+        trading_partner_ids: vec![partner_name.clone()],
+        energy_sources: vec![],
         preferred_energy_rate: None,
     };
     let attributes = DbAttributes {
@@ -954,8 +948,7 @@ async fn submit_preferred_partner_offer(
         stored
             .requirements
             .as_ref()
-            .and_then(|requirements| requirements.trading_partner_id.as_deref()),
-        Some(partner_name.as_str()),
+            .map(|requirements| requirements.trading_partner_ids.as_slice()).unwrap_or_default(), [partner_name.as_str()],
         "Offer {} lost its preferred partner in requirements",
         order_id
     );
@@ -1028,8 +1021,8 @@ async fn submit_auction_book(world: &mut MyWorld, book: &str, with_preferred_pai
     let mut orders = Vec::new();
     let preferred_order_ids = if with_preferred_pair {
         let requirements = DbRequirements {
-            trading_partner_id: Some("bob".to_string()),
-            energy_type: None,
+            trading_partner_ids: vec!["bob".to_string()],
+            energy_sources: vec![],
             preferred_energy_rate: Some(11.0),
         };
         let bid = prepare("alice", true, 2.0, 20.0, Some(requirements), None).await;
@@ -1694,8 +1687,8 @@ async fn submit_preference_policy_pair(
 ) {
     let requirements = |partner: String, rate: f64| {
         (partner != "none" || rate != 0.0).then(|| DbRequirements {
-            trading_partner_id: (partner != "none").then_some(partner),
-            energy_type: None,
+            trading_partner_ids: (partner != "none").then_some(partner).into_iter().collect(),
+            energy_sources: vec![],
             preferred_energy_rate: (rate != 0.0).then_some(rate),
         })
     };
@@ -1819,8 +1812,8 @@ async fn verify_residual_lifecycle(world: &mut MyWorld, side: String, consumptio
         if is_bid { 6.0 } else { 2.0 },
         12.0,
         Some(DbRequirements {
-            trading_partner_id: Some("bob".to_string()),
-            energy_type: None,
+            trading_partner_ids: vec!["bob".to_string()],
+            energy_sources: vec![],
             preferred_energy_rate: Some(12.0),
         }),
         None,

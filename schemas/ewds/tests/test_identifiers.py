@@ -41,7 +41,7 @@ def order(identifier):
         "orderId": identifier, "marketId": identifier, "orderType": "bid",
         "orderStatus": "submitted", "createdBy": "facility-a",
         "timeSlot": "2026-11-04T10:00:00Z", "creationTime": "2026-11-04T09:40:00Z",
-        "quantity": 1, "priceLimit": 10, "preferredTradingPartner": None,
+        "quantity": 1, "priceLimit": 10, "preferredTradingPartner": [],
     }
 
 
@@ -110,8 +110,7 @@ class IdentifierSchemas(unittest.TestCase):
 
     def test_offchain_identity_fields(self):
         fields = [
-            ("int.order.schema.v1.json", "createdBy"),
-            ("int.order.schema.v1.json", "preferredTradingPartner"),
+            ("int.order.schema.v2.json", "createdBy"),
             ("int.facility.schema.v1.json", "facility_id"),
             ("int.facility.schema.v1.json", "owner_id"),
             ("int.facility.schema.v1.json", "site_id"),
@@ -122,6 +121,7 @@ class IdentifierSchemas(unittest.TestCase):
         schemas = [validator(file).schema["properties"][field] for file, field in fields]
         schemas.append(validator("int.site.schema.v1.json").schema["properties"]["facilities"]["items"])
         schemas.append(validator("int.community.schema.v1.json").schema["properties"]["sites"]["items"])
+        schemas.append(validator("int.order.schema.v2.json").schema["properties"]["preferredTradingPartner"]["items"])
         for schema in schemas:
             check = Draft202012Validator(schema)
             for identity in VALID + ["facility-a", "Facility A", "0X" + HEX]:
@@ -139,26 +139,39 @@ class IdentifierSchemas(unittest.TestCase):
         })
 
     def test_order_submission_lifecycle_and_rejection_forms(self):
-        check = validator("int.order.event.v1.json")
+        check = validator("int.order.event.v2.json")
         for identifier in VALID:
             for status, event_type in [("submitted", "order.event"), ("executed", "orderStatus.event"), ("rejected", "orderStatus.event")]:
                 with self.subTest(identifier=identifier, status=status):
                     payload = order(identifier)
                     payload["orderStatus"] = status
                     payload["createdBy"] = "Owner-MiXeD/LIC01"
-                    payload["preferredTradingPartner"] = "0x" + HEX
+                    payload["preferredTradingPartner"] = ["0x" + HEX]
                     check.validate({
                         "eventId": "opaque-event-id", "eventType": event_type,
                         "occurredAt": "2026-11-04T10:01:00Z", "data": [payload],
                     })
-        check = validator("int.order.schema.v1.json")
-        check.validate(order(UUID))  # Null preferred partner remains allowed.
+        check = validator("int.order.schema.v2.json")
+        check.validate(order(UUID))  # Empty preferred lists are allowed.
         for identifier in INVALID + ["0" * 32, "0x" + "0" * 32, "00000000-0000-0000-0000-000000000000"]:
             for field in ["orderId", "marketId"]:
                 with self.subTest(identifier=identifier, field=field):
                     payload = order(UUID)
                     payload[field] = identifier
                     self.assertFalse(check.is_valid(payload))
+
+    def test_order_preferences_are_optional_sets(self):
+        check = validator("int.order.schema.v2.json")
+        payload = order(UUID)
+        del payload["preferredTradingPartner"]
+        check.validate(payload)
+        for key, values in [("preferredTradingPartner", ["Owner", "owner"]),
+                            ("energySourcePreference", ["PV", "HYDRO"])]:
+            check.validate({**payload, key: []})
+            check.validate({**payload, key: values})
+            for invalid in [None, values[0], [values[0], values[0]]]:
+                self.assertFalse(check.is_valid({**payload, key: invalid}))
+        self.assertFalse(check.is_valid({**payload, "energySourcePreference": ["NONE"]}))
 
     def test_query_market_identifiers(self):
         for operation in ["orders.query", "trades.query", "markets.query", "clearing_results.query"]:

@@ -61,7 +61,7 @@ fn placed(
     id: u8,
     market: u8,
     owner: &str,
-    partner: Option<&str>,
+    partners: &[&str],
     bid: bool,
 ) -> ChainEvent {
     event(
@@ -76,7 +76,7 @@ fn placed(
             uint(0),
             uint(0),
             Token::Bool(bid),
-            bytes(partner.map(hash).unwrap_or([0; 16])),
+            Token::Array(partners.iter().map(|id| bytes(hash(id))).collect()),
             uint(0),
         ],
     )
@@ -111,7 +111,7 @@ async fn restart_delivers_immutable_snapshots_in_order_without_reenqueuing_repla
         event_publisher: Some(publisher.clone()),
         ..handler(&app)
     };
-    let placement = placed(1, 1, 10, "owner", None, true);
+    let placement = placed(1, 1, 10, "owner", &[], true);
     first.start_block(STREAM, 1).await.unwrap();
     first.handle_event(placement.clone()).await.unwrap();
     first.finish_block(STREAM, 901).await.unwrap(); // Unresolved identity, no notification yet.
@@ -169,10 +169,10 @@ async fn restart_recovers_expiry_when_no_submitted_orders_remain() {
     register(&app, "owner").await;
     let quiet = handler(&app);
     quiet
-        .handle_event(placed(1, 1, 10, "owner", None, true))
+        .handle_event(placed(1, 1, 10, "owner", &[], true))
         .await
         .unwrap();
-    quiet.handle_event(placed(2, 2, 10, "owner", None, false)).await.unwrap();
+    quiet.handle_event(placed(2, 2, 10, "owner", &[], false)).await.unwrap();
     quiet.finish_block(STREAM, 902).await.unwrap();
     let market = bytes16_to_uuid_string(crate::helpers::entity_bytes(10));
     app.db_wrapper
@@ -248,7 +248,7 @@ async fn missing_actor_and_partner_survive_restart_without_blocking_unrelated_in
     let first = handler(&app);
     assert_eq!(first.start_block(STREAM, 1).await.unwrap(), 1);
     register(&app, "other-owner").await;
-    let placement = placed(1, 1, 10, "LIC01-owner", Some("Partner-MiXeD"), true);
+    let placement = placed(1, 1, 10, "LIC01-owner", &["other-owner", "Partner-MiXeD"], true);
     first.handle_event(placement.clone()).await.unwrap();
     first
         .handle_event(event(
@@ -260,7 +260,7 @@ async fn missing_actor_and_partner_survive_restart_without_blocking_unrelated_in
         .await
         .unwrap();
     first
-        .handle_event(placed(3, 2, 20, "other-owner", None, false))
+        .handle_event(placed(3, 2, 20, "other-owner", &[], false))
         .await
         .unwrap();
     first.finish_block(STREAM, 903).await.unwrap();
@@ -343,8 +343,8 @@ async fn missing_actor_and_partner_survive_restart_without_blocking_unrelated_in
         .unwrap();
     assert_eq!(order.created_by, "LIC01-owner");
     assert_eq!(
-        order.requirements.unwrap().trading_partner_id.as_deref(),
-        Some("Partner-MiXeD")
+        order.requirements.unwrap().trading_partner_ids,
+        ["other-owner", "Partner-MiXeD"]
     );
     assert_eq!(order.status, OrderStatus::Cancelled);
     assert_eq!(order.status_updated_at, Some(ts(902)));
@@ -371,8 +371,8 @@ async fn deferred_match_penalty_and_verification_keep_chain_order_and_timestamps
     register(&app, "buyer").await;
     register(&app, "seller").await;
     for placement in [
-        placed(1, 1, 10, "buyer", Some("late-partner"), true),
-        placed(2, 2, 10, "seller", None, false),
+        placed(1, 1, 10, "buyer", &["late-partner"], true),
+        placed(2, 2, 10, "seller", &[], false),
     ] {
         handler.handle_event(placement).await.unwrap();
     }
@@ -459,7 +459,7 @@ async fn persistence_errors_are_not_misclassified_as_missing_mappings() {
         .await
         .unwrap();
     handler
-        .handle_event(placed(1, 1, 10, "owner", None, true))
+        .handle_event(placed(1, 1, 10, "owner", &[], true))
         .await
         .unwrap();
     assert!(handler.finish_block(STREAM, 901).await.is_err());
@@ -507,7 +507,7 @@ async fn unresolved_market_mapping_defers_its_orders_and_expiry_only() {
         .await
         .unwrap();
     handler
-        .handle_event(placed(2, 1, 10, "owner", None, true))
+        .handle_event(placed(2, 1, 10, "owner", &[], true))
         .await
         .unwrap();
     handler.finish_block(STREAM, 920).await.unwrap();

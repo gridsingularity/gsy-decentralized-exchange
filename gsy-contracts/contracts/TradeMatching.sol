@@ -43,7 +43,7 @@ contract TradeMatching is Initializable, AccessControlUpgradeable {
     error InvalidOrderParams();
     error OrderNotOpen();
     error PriceMismatch();
-    error InvalidPreferredPartner();
+    error InvalidPreferences();
     error EnergyMismatch();
     error InvalidPenalty();
     error TradedQuantityMismatch();
@@ -352,15 +352,15 @@ contract TradeMatching is Initializable, AccessControlUpgradeable {
             return;
         }
 
-        bytes16 bidPartner = trade.bid.preferredTradingPartner;
-        bytes16 offerPartner = trade.offer.preferredTradingPartner;
+        uint8 sources = trade.bid.energySourceMask;
         if (
-            (bidPartner == bytes16(0) && offerPartner == bytes16(0)) ||
-            (bidPartner != bytes16(0) && bidPartner != trade.offer.createdBy) ||
-            (offerPartner != bytes16(0) && offerPartner != trade.bid.createdBy)
-        ) {
-            revert InvalidPreferredPartner();
-        }
+            (trade.bid.preferredTradingPartners.length == 0 &&
+             trade.offer.preferredTradingPartners.length == 0 && sources == 0) ||
+            !_acceptsPartner(trade.bid.preferredTradingPartners, trade.offer.createdBy) ||
+            !_acceptsPartner(trade.offer.preferredTradingPartners, trade.bid.createdBy) ||
+            (sources != 0 && (trade.offer.energyType == 0 ||
+                (sources & (1 << (trade.offer.energyType - 1))) == 0))
+        ) revert InvalidPreferences();
 
         uint64 bidRate = trade.bid.preferredEnergyRate == 0
             ? trade.bid.energyRate
@@ -377,6 +377,13 @@ contract TradeMatching is Initializable, AccessControlUpgradeable {
         }
     }
 
+    function _acceptsPartner(bytes16[] calldata partners, bytes16 owner) private pure returns (bool) {
+        for (uint256 i; i < partners.length; ++i) {
+            if (partners[i] == owner) return true;
+        }
+        return partners.length == 0;
+    }
+
     function _validatePriceBounds(uint256 price) internal view {
         if (price < priceFloor || (priceCap != 0 && price > priceCap)) {
             revert PriceOutOfBounds();
@@ -389,18 +396,7 @@ contract TradeMatching is Initializable, AccessControlUpgradeable {
         bool expectedBid
     ) internal pure {
         if (
-            stored.orderId != provided.orderId ||
-            stored.createdBy != provided.createdBy ||
-            stored.marketId != provided.marketId ||
-            stored.timeSlot != provided.timeSlot ||
-            stored.creationTime != provided.creationTime ||
-            stored.energy != provided.energy ||
-            stored.energyRate != provided.energyRate ||
-            stored.energySourcePreference != provided.energySourcePreference ||
-            stored.energyType != provided.energyType ||
-            stored.preferredTradingPartner != provided.preferredTradingPartner ||
-            stored.preferredEnergyRate != provided.preferredEnergyRate ||
-            stored.isBid != provided.isBid ||
+            keccak256(abi.encode(stored)) != keccak256(abi.encode(provided)) ||
             stored.isBid != expectedBid
         ) {
             revert InvalidOrderParams();

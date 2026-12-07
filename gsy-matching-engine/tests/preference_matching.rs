@@ -1,6 +1,6 @@
 use gsy_matching_engine::algorithms::{MatchOrders, PayAsClearPricing};
-use gsy_matching_engine::models::{BidOfferMatch, MatchType, MatchingData, Order, Requirements};
-use primitives::db_api_schema::orders::{OrderEnum, OrderStatus};
+use gsy_matching_engine::models::{Attributes, BidOfferMatch, MatchType, MatchingData, Order, Requirements};
+use primitives::db_api_schema::orders::{EnergyType, OrderEnum, OrderStatus};
 use primitives::MatchingAlgorithm;
 
 fn order(
@@ -21,8 +21,8 @@ fn order(
         energy_rate: rate,
         created_by: id.into(),
         requirements: (partner.is_some() || preferred.is_some()).then(|| Requirements {
-            trading_partner_id: partner.map(str::to_owned),
-            energy_type: None,
+            trading_partner_ids: partner.into_iter().map(str::to_owned).collect(),
+            energy_sources: vec![],
             preferred_energy_rate: preferred,
         }),
         attributes: None,
@@ -67,7 +67,7 @@ fn earlier_eligible_counterparty_wins_even_if_the_book_or_price_favors_the_later
 }
 
 #[test]
-fn every_declared_partner_must_identify_the_counterparty() {
+fn each_side_must_accept_the_counterparty() {
     // The balanced standard book uses min_bid when both sides are exhausted.
     for (algorithm, normal_price) in [
         (MatchingAlgorithm::PayAsBid, 20),
@@ -413,6 +413,54 @@ fn standard_fills_consume_the_preceding_residual() {
                 matches.iter().map(|item| item.selected_energy).sum::<u64>(),
                 20
             );
+        }
+    }
+}
+
+#[test]
+fn listed_sources_and_partners_are_alternatives_but_both_filters_must_match() {
+    for algorithm in [MatchingAlgorithm::PayAsBid, MatchingAlgorithm::PayAsClear] {
+        let mut bid = order("buyer", OrderEnum::Bid, 20, None, Some(15));
+        let req = bid.requirements.as_mut().unwrap();
+        req.energy_sources = vec![EnergyType::Pv, EnergyType::Hydro];
+        req.trading_partner_ids = vec!["later".into(), "earlier".into()];
+        bid.book_position = 3;
+        let mut earlier = order("earlier", OrderEnum::Offer, 12, Some("buyer"), None);
+        earlier.attributes = Some(Attributes {
+            energy_type: EnergyType::Hydro,
+        });
+        earlier.book_position = 1;
+        let mut later = order("later", OrderEnum::Offer, 10, None, None);
+        later.attributes = Some(Attributes {
+            energy_type: EnergyType::Pv,
+        });
+        later.book_position = 2;
+
+        let matched = run(&algorithm, vec![bid.clone()], vec![later, earlier.clone()]);
+        assert_eq!(matched.len(), 1);
+        assert_eq!(matched[0].offer.created_by, "earlier");
+        assert_eq!(
+            (matched[0].match_type, matched[0].energy_rate),
+            (MatchType::Preferred, 15)
+        );
+
+        for (owners, source, expected) in [
+            (vec![], EnergyType::Hydro, MatchType::Preferred),
+            (
+                vec!["earlier".into()],
+                EnergyType::Green,
+                MatchType::Standard,
+            ),
+            (vec!["other".into()], EnergyType::Pv, MatchType::Standard),
+            (vec![], EnergyType::None, MatchType::Standard),
+        ] {
+            bid.requirements.as_mut().unwrap().trading_partner_ids = owners;
+            earlier.requirements = None;
+            earlier.attributes = Some(Attributes {
+                energy_type: source,
+            });
+            let matched = run(&algorithm, vec![bid.clone()], vec![earlier.clone()]);
+            assert_eq!(matched[0].match_type, expected);
         }
     }
 }

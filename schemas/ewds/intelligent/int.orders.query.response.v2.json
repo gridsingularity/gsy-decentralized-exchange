@@ -1,6 +1,6 @@
 {
   "$schema": "https://json-schema.org/draft/2020-12/schema",
-  "$id": "int.orders.query.response.v1",
+  "$id": "int.orders.query.response.v2",
   "title": "ordersQueryResponse",
   "type": "object",
   "additionalProperties": false,
@@ -9,7 +9,7 @@
     "success": { "type": "boolean" },
     "data": {
       "type": "array",
-      "items": { "$ref": "./int.order.schema.v1.json" }
+      "items": { "$ref": "./int.order.schema.v2.json" }
     },
     "error": {
       "type": ["object", "null"],

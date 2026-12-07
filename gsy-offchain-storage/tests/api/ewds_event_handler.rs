@@ -139,10 +139,10 @@ fn order_placed_event(order_id: [u8; 16], is_bid: bool) -> OrderPlacedFilter {
         creation_time: 900,
         energy: 20_000,
         energy_rate: 3_000,
-        energy_source_preference: 0,
+        energy_source_mask: 0,
         energy_type: 0,
         is_bid,
-        preferred_trading_partner: [0; 16],
+        preferred_trading_partners: vec![],
         preferred_energy_rate: 0,
     }
 }
@@ -1357,7 +1357,7 @@ async fn failed_order_indexing_does_not_publish_status_notifications() {
     let server = mock_gateway().await;
     let handler = evm_handler(&app, &server);
     let mut placed = order_placed_event(crate::helpers::entity_bytes(0x02), true);
-    placed.preferred_trading_partner = crate::helpers::entity_bytes(0x99);
+    placed.preferred_trading_partners = vec![crate::helpers::entity_bytes(0x99)];
     assert!(handler.handle_order_placed(placed, 950, (1, 0)).await.is_err());
     assert!(handler
         .handle_order_cancelled(

@@ -621,10 +621,10 @@ export async function main() {
     creationTime: now,
     energy: 100_000,
     energyRate: 15_000,
-    energySourcePreference: 0,
+    energySourceMask: 0,
     energyType: 0,
     isBid: true,
-    preferredTradingPartner: ethers.ZeroHash.slice(0, 34),
+    preferredTradingPartners: [] as string[],
     preferredEnergyRate: 0,
   };
   const offerOrder = {
@@ -635,10 +635,10 @@ export async function main() {
     creationTime: now + 1,
     energy: 150_000,
     energyRate: 10_000,
-    energySourcePreference: 0,
+    energySourceMask: 0,
     energyType: 0,
     isBid: false,
-    preferredTradingPartner: ethers.ZeroHash.slice(0, 34),
+    preferredTradingPartners: [] as string[],
     preferredEnergyRate: 0,
   };
   const cancelOrder = {
@@ -797,14 +797,14 @@ export async function main() {
           ...bidOrder,
           orderId: entityId(),
           energyRate: buyerPrefers ? bidOrder.energyRate : 12_000,
-          preferredTradingPartner: buyerPrefers ? sellerActor : ethers.ZeroHash.slice(0, 34),
+          preferredTradingPartners: buyerPrefers ? [sellerActor] : [],
           preferredEnergyRate: buyerPrefers ? 12_000 : 0,
         };
         const offer = {
           ...offerOrder,
           orderId: entityId(),
           energyRate: sellerPrefers ? offerOrder.energyRate : 12_000,
-          preferredTradingPartner: sellerPrefers ? buyerActor : ethers.ZeroHash.slice(0, 34),
+          preferredTradingPartners: sellerPrefers ? [buyerActor] : [],
           preferredEnergyRate: sellerPrefers ? 12_000 : 0,
         };
         for (const [side, order] of [["bid", bid], ["offer", offer]] as const) {

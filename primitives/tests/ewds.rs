@@ -72,8 +72,8 @@ mod tests {
             energy_rate: 20.0,
             created_by: "actor-id".to_string(),
             requirements: Some(DbRequirements {
-                trading_partner_id: Some("partner-id".to_string()),
-                energy_type: Some(EnergyType::Green),
+                trading_partner_ids: vec!["partner-id".to_string()],
+                energy_sources: vec![EnergyType::Green],
                 preferred_energy_rate: Some(12.0),
             }),
             attributes: None,
@@ -146,7 +146,7 @@ mod tests {
     #[test]
     fn order_topic_contract_distinguishes_submissions_from_status_notifications() {
         let schema: Value = serde_json::from_str(include_str!(
-            "../../schemas/ewds/intelligent/int.order.event.v1.json"
+            "../../schemas/ewds/intelligent/int.order.event.v2.json"
         ))
         .unwrap();
         assert_eq!(
@@ -206,9 +206,9 @@ mod tests {
         assert_eq!(dto.quantity, 4.5);
         assert_eq!(dto.price_limit, 20.0);
         assert_eq!(dto.preferred_energy_rate, Some(12.0));
-        assert_eq!(dto.energy_source_preference.as_deref(), Some("GREEN"));
+        assert_eq!(dto.energy_source_preferences, [EnergyType::Green]);
         assert_eq!(dto.energy_type, None);
-        assert_eq!(dto.preferred_trading_partner.as_deref(), Some("partner-id"));
+        assert_eq!(dto.preferred_trading_partners, ["partner-id"]);
         assert_eq!(dto.created_by, "actor-id");
     }
 
@@ -225,10 +225,10 @@ mod tests {
         assert_eq!(db.energy_rate, 20.0);
         assert_eq!(db.created_by, "actor-id");
 
-        // requirements rebuilt from energy_source_preference + preferred_trading_partner
+        // requirements rebuilt from energy_source_preferences + preferred_trading_partners
         let req = db.requirements.expect("requirements present");
-        assert_eq!(req.trading_partner_id.as_deref(), Some("partner-id"));
-        assert_eq!(req.energy_type, Some(EnergyType::Green));
+        assert_eq!(req.trading_partner_ids, ["partner-id"]);
+        assert_eq!(req.energy_sources, [EnergyType::Green]);
         assert_eq!(req.preferred_energy_rate, Some(12.0));
 
         assert_eq!(db.attributes, None);
@@ -244,9 +244,9 @@ mod tests {
         });
 
         let dto = EwdsOrderDto::from(expected.clone());
-        assert_eq!(dto.preferred_trading_partner, None);
+        assert!(dto.preferred_trading_partners.is_empty());
         assert_eq!(dto.energy_type.as_deref(), Some("PV"));
-        assert_eq!(dto.energy_source_preference, None);
+        assert!(dto.energy_source_preferences.is_empty());
         assert_eq!(dto.preferred_energy_rate, None);
 
         let actual = DbOrderSchema::try_from(dto).expect("EWDS offer should convert to DB schema");
@@ -258,8 +258,8 @@ mod tests {
         let mut expected = order();
         expected.order_type = OrderEnum::Offer;
         expected.requirements = Some(DbRequirements {
-            trading_partner_id: Some("partner-id".to_string()),
-            energy_type: None,
+            trading_partner_ids: vec!["partner-id".to_string()],
+            energy_sources: vec![],
             preferred_energy_rate: Some(12.0),
         });
         expected.attributes = Some(DbAttributes {
@@ -268,7 +268,7 @@ mod tests {
 
         let dto = EwdsOrderDto::from(expected.clone());
         assert_eq!(dto.order_type, "offer");
-        assert_eq!(dto.preferred_trading_partner.as_deref(), Some("partner-id"));
+        assert_eq!(dto.preferred_trading_partners, ["partner-id"]);
         assert_eq!(dto.preferred_energy_rate, Some(12.0));
         assert_eq!(dto.energy_type.as_deref(), Some("PV"));
 
@@ -281,8 +281,8 @@ mod tests {
         let mut expected = order();
         expected.order_type = OrderEnum::Offer;
         expected.requirements = Some(DbRequirements {
-            trading_partner_id: Some("partner-id".to_string()),
-            energy_type: None,
+            trading_partner_ids: vec!["partner-id".to_string()],
+            energy_sources: vec![],
             preferred_energy_rate: None,
         });
 
@@ -296,14 +296,14 @@ mod tests {
     #[test]
     fn order_preferences_round_trip_without_inventing_rates() {
         for order_type in [OrderEnum::Bid, OrderEnum::Offer] {
-            for partner in [None, Some("partner-id".to_string())] {
+            for partner in [vec![], vec!["partner-id".to_string()], vec!["A".into(), "B".into()]] {
                 for rate in [None, Some(12.0)] {
                     let mut expected = order();
                     expected.order_type = order_type.clone();
-                    expected.requirements = if partner.is_some() || rate.is_some() {
+                    expected.requirements = if !partner.is_empty() || rate.is_some() {
                         Some(DbRequirements {
-                            trading_partner_id: partner.clone(),
-                            energy_type: None,
+                            trading_partner_ids: partner.clone(),
+                            energy_sources: vec![],
                             preferred_energy_rate: rate,
                         })
                     } else {
@@ -594,8 +594,8 @@ mod tests {
                     "priceLimit": 0.3,
                     "createdBy": "owner-1",
                     "creationTime": "2026-09-30T09:40:12Z",
-                    "energySourcePreference": "GREEN",
-                    "preferredTradingPartner": "owner-2",
+                    "energySourcePreference": ["GREEN"],
+                    "preferredTradingPartner": ["owner-2"],
                     "preferredEnergyRate": 0.25,
                 },
                 {
@@ -633,8 +633,8 @@ mod tests {
         assert_eq!(
             bid.requirements,
             Some(DbRequirements {
-                trading_partner_id: Some("owner-2".to_string()),
-                energy_type: Some(EnergyType::Green),
+                trading_partner_ids: vec!["owner-2".to_string()],
+                energy_sources: vec![EnergyType::Green],
                 preferred_energy_rate: Some(0.25),
             })
         );

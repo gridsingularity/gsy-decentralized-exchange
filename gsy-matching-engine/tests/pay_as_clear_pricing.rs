@@ -162,8 +162,8 @@ fn standard_pricing_policy_does_not_change_preference_prices() {
     for (policy, expected_standard_price) in POLICIES.into_iter().zip([10, 17, 13]) {
         let mut preferred_bid = order("preferred-bid", OrderEnum::Bid, 2, 20);
         preferred_bid.requirements = Some(Requirements {
-            trading_partner_id: Some("preferred-offer".into()),
-            energy_type: None,
+            trading_partner_ids: vec!["preferred-offer".into()],
+            energy_sources: vec![],
             preferred_energy_rate: Some(11),
         });
         let standard = crossing_book();

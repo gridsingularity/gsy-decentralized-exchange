@@ -502,7 +502,7 @@ Before running:
   and use the resulting `contracts-output/addresses.env`. Older deployments
   do not provide the DD-423 fill, expiry and delivery-verification lifecycle.
 - For EWDS, update the existing `order`/`orderTest` topic schema from
-  `schemas/ewds/intelligent/int.order.event.v1.json`. It must accept both
+  `schemas/ewds/intelligent/int.order.event.v2.json`. It must accept both
   `order.event` and `orderStatus.event`; no new topic is required. Ensure
   the event publish/subscribe channels include that topic.
 - Keep the normal local E2E role grants: the default test wallet creates an

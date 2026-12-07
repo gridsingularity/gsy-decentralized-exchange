@@ -15,7 +15,7 @@ use mongodb::bson::{self, doc};
 use primitives::db_api_schema::{
     market::{MarketChainRecord, MarketSchema},
     orders::{
-        order_metadata_from_contract, ContractOrderMetadata, DbOrderSchema, OrderEnum, OrderStatus,
+        order_metadata_from_contract, DbOrderSchema, OrderEnum, OrderStatus,
     },
     trades::{ClearingResultSchema, ClearingStatus, DbTradeSchema, TradeParameters, TradeStatus},
 };
@@ -322,18 +322,13 @@ impl GsyEventHandler for OffchainStorageEvmHandler {
         } else {
             OrderEnum::Offer
         };
-        let (mut requirements, attributes) = order_metadata_from_contract(ContractOrderMetadata {
-            energy_source_preference: event.energy_source_preference,
-            energy_type: event.energy_type,
-            preferred_trading_partner: event.preferred_trading_partner,
-            preferred_energy_rate: event.preferred_energy_rate,
-        });
-        if let Some(partner) = requirements
-            .as_mut()
-            .and_then(|value| value.trading_partner_id.as_mut())
-        {
-            *partner = self.resolve_actor(event.preferred_trading_partner).await?;
+        let mut partners = Vec::with_capacity(event.preferred_trading_partners.len());
+        for hash in event.preferred_trading_partners {
+            partners.push(self.resolve_actor(hash).await?);
         }
+        let (requirements, attributes) = order_metadata_from_contract(
+            event.energy_source_mask, event.energy_type, event.preferred_energy_rate, partners,
+        );
 
         let schema = DbOrderSchema {
             order_id: order_id_str.clone(),

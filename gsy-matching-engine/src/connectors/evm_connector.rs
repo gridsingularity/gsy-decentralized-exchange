@@ -756,13 +756,10 @@ fn convert_requirements(
 ) -> Result<Option<Requirements>> {
     requirements
         .map(|requirements| -> Result<Requirements> {
+            requirements.validate()?;
             Ok(Requirements {
-                trading_partner_id: requirements
-                    .trading_partner_id
-                    .as_deref()
-                    .map(validate_offchain_actor_id)
-                    .transpose()?,
-                energy_type: requirements.energy_type.clone(),
+                trading_partner_ids: requirements.trading_partner_ids.clone(),
+                energy_sources: requirements.energy_sources.clone(),
                 preferred_energy_rate: requirements
                     .preferred_energy_rate
                     .map(|rate| (rate * NODE_FLOAT_SCALING_FACTOR).round() as u64),
@@ -820,10 +817,7 @@ fn to_evm_order_data(order: &DbOrderSchema, expected_type: OrderEnum) -> Result<
 
     // Actor IDs remain off-chain throughout matching; derive pseudonyms only here.
     let mut requirements = order.requirements.clone();
-    if let Some(partner) = requirements
-        .as_mut()
-        .and_then(|r| r.trading_partner_id.as_mut())
-    {
+    for partner in requirements.iter_mut().flat_map(|r| &mut r.trading_partner_ids) {
         *partner = derive_onchain_id(&validate_offchain_actor_id(partner)?);
     }
     let metadata = order_metadata_to_contract(requirements.as_ref(), order.attributes.as_ref())?;
@@ -836,10 +830,10 @@ fn to_evm_order_data(order: &DbOrderSchema, expected_type: OrderEnum) -> Result<
         creation_time: datetime_to_epoch(&order.creation_time)?,
         energy: (order.energy_kWh * NODE_FLOAT_SCALING_FACTOR).round() as u64,
         energy_rate: (order.energy_rate * NODE_FLOAT_SCALING_FACTOR).round() as u64,
-        energy_source_preference: metadata.energy_source_preference,
+        energy_source_mask: metadata.energy_source_mask,
         energy_type: metadata.energy_type,
         is_bid: order.order_type == OrderEnum::Bid,
-        preferred_trading_partner: metadata.preferred_trading_partner,
+        preferred_trading_partners: metadata.preferred_trading_partners,
         preferred_energy_rate: metadata.preferred_energy_rate,
     })
 }
