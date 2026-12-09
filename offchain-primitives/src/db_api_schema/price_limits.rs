@@ -5,12 +5,15 @@ use serde::{Deserialize, Serialize};
 pub enum GridPriceSource {
     /// The dynamic tariff's price of the delivery slot.
     Dynamic,
-    /// The constant tariff's grid component, used when no dynamic price was available.
+    /// The tariff file's grid component: the community has no dynamic source, or its source
+    /// had no price for the slot.
     Constant,
 }
 
-/// The price range the community client applied to the orders of one market, and the
-/// tariff components it was built from. All prices in currency per kWh.
+/// The price range the community client applied to a community's orders in one market, and
+/// the tariff components it was built from. All prices in currency per kWh. A community's
+/// own market has one record; the inter-community market has one per participating
+/// community, since each is priced from its own tariff and source.
 #[derive(Serialize, Deserialize, Debug, Clone, PartialEq)]
 pub struct MarketPriceLimitsSchema {
     pub market_id: String,

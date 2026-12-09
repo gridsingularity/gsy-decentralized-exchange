@@ -83,6 +83,7 @@ export function assetOrderRows(
   slot: AssetSlot,
   limits: MarketPriceLimitsSchema[] = [],
 ): AssetOrderRow[] {
+  // Assets trade in their community's own market, which has a single record.
   const marketLimits = limits.find((l) => l.market_id === slot.market_id);
   const rows: AssetOrderRow[] = [];
   for (const o of orders) {

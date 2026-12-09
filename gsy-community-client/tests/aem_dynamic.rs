@@ -219,7 +219,7 @@ async fn inter_community_ceiling_follows_the_dynamic_price_and_falls_back_withou
     let client = DynamicTariffClient::new(Client::new(), Some(url));
     client.refresh(zurich(2026, 12, 9, 19, 0), &tariff).await;
 
-    let ceiling = |slot| tariff.inter_community_limits(slot, client.grid_at(slot)).unwrap().max_rate;
+    let ceiling = |slot| tariff.inter_community_limits("GaramèDistrict", slot, client.grid_at(slot)).unwrap().max_rate;
 
     assert!((ceiling(zurich(2026, 12, 9, 17, 0)) - 0.2887).abs() < 1e-9);
     assert!((ceiling(zurich(2026, 12, 9, 22, 0)) - 0.1542).abs() < 1e-9);

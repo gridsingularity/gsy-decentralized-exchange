@@ -12,7 +12,9 @@ use gsy_community_client::node_connector::orders::{
     create_inter_community_order, publish_input_orders, publish_orders, remove_orders,
 };
 use gsy_community_client::node_connector::signer::trader_keypair;
-use gsy_community_client::tariffs::{DynamicTariffClient, StaticTariff};
+use gsy_community_client::tariffs::{
+    DynamicTariffClient, InterCommunityTariffs, StaticTariff, TariffSources,
+};
 use gsy_community_client::offchain_storage_connector::adapter::{
     AreaMarketInfoAdapter, deterministic_areas, deterministic_community_uuid,
     plan_residual_replacement,
@@ -53,8 +55,8 @@ struct AppState {
     metering_points: Arc<RwLock<Option<MeteringPointSet>>>,
     /// The constant tariff the order price limits are derived from.
     tariff: Arc<StaticTariff>,
-    /// The grid price per delivery slot that sets the inter-community ceiling.
-    dynamic_tariff: DynamicTariffClient,
+    /// The grid price source of each community's inter-community ceiling.
+    inter_community_tariffs: InterCommunityTariffs,
 }
 
 /// The tariff, or a panic at startup: without it, or without an entry for the current year,
@@ -84,7 +86,11 @@ impl AppState {
             .build()
             .expect("Failed to build topology HTTP client");
         AppState {
-            dynamic_tariff: DynamicTariffClient::new(client.clone(), None),
+            inter_community_tariffs: InterCommunityTariffs::new(
+                TariffSources::parse(&CommunityClientConstants.INTER_COMMUNITY_TARIFF_SOURCES)
+                    .unwrap_or_else(|error| panic!("INTER_COMMUNITY_TARIFF_SOURCES: {error:#}")),
+                DynamicTariffClient::new(client.clone(), None),
+            ),
             client,
             api_adapter,
             measurements: MeasurementsManager::new(),
@@ -118,13 +124,15 @@ impl AppState {
         inter_market: &MarketTopologySchema,
         timeslot: u64,
         now: u64,
-        bid_rate: f64,
-        offer_rate: f64,
+        rates: &HashMap<String, (f64, f64)>,
         trader: &str,
         community_forecasts: Vec<(String, String, Vec<ForecastSchema>)>,
     ) {
         let market_id = string_to_h256(inter_market.market_id.clone());
         for (community_name, community_uuid, forecasts) in community_forecasts {
+            let Some(&(bid_rate, offer_rate)) = rates.get(&community_name) else {
+                continue;
+            };
             // PV production forecasts now flow into the community forecast vec as
             // negative `energy_kwh`, so this genuinely nets production against
             // consumption per community/timeslot (surplus -> offer, deficit -> bid).
@@ -503,9 +511,10 @@ impl AppState {
         // Communities not on the inter-community list that have already been reported as
         // ready for it, so the readiness line is logged once per run.
         let mut reported_ready: HashSet<String> = HashSet::new();
-        // The price limits already stored per market id, so a market's limits are sent to
+        // The price limits already stored per market and community, so they are sent to
         // storage once, and again only if they change.
-        let mut stored_limits: HashMap<String, MarketPriceLimitsSchema> = HashMap::new();
+        let mut stored_limits: HashMap<(String, String), MarketPriceLimitsSchema> =
+            HashMap::new();
 
         loop {
             let now = get_current_timestamp_in_secs();
@@ -520,7 +529,7 @@ impl AppState {
             let window_start = *open_timeslots.iter().min().expect("non-empty");
             let window_end = *open_timeslots.iter().max().expect("non-empty");
 
-            self.dynamic_tariff.refresh(now, &self.tariff).await;
+            self.inter_community_tariffs.refresh(now, &self.tariff).await;
 
             let markets_per_timeslot = TopologyManager::new(&self.client, &self.api_adapter)
                 .get_for_timeslots(&open_timeslots)
@@ -541,36 +550,6 @@ impl AppState {
 
             for (timeslot, markets) in markets_per_timeslot {
                 let (open_time, close_time) = GlobalConstants.spot_market_window(timeslot);
-                let dynamic_grid = self.dynamic_tariff.grid_at(timeslot);
-                if dynamic_grid.is_none() && self.dynamic_tariff.is_enabled() {
-                    warn!(
-                        "No dynamic grid price for delivery {}; the inter-community ceiling \
-                         uses the constant tariff",
-                        timeslot
-                    );
-                }
-                let inter_community_rates = match self
-                    .tariff
-                    .inter_community_limits(timeslot, dynamic_grid)
-                {
-                    Ok(limits) => {
-                        let (bid_rate, offer_rate) = limits.rates_at(now, open_time, close_time);
-                        info!(
-                            "Inter-community market, delivery {}: limits {:.4}..{:.4}, bid \
-                             rate {:.4}, offer rate {:.4}",
-                            timeslot, limits.min_rate, limits.max_rate, bid_rate, offer_rate
-                        );
-                        Some((limits, bid_rate, offer_rate))
-                    }
-                    Err(e) => {
-                        error!(
-                            "No inter-community orders for delivery {}: {:#}",
-                            timeslot, e
-                        );
-                        None
-                    }
-                };
-
                 // Single inter-community market per timeslot, created outside the
                 // per-community loop (its id is community-independent).
                 let inter_market = self
@@ -720,21 +699,60 @@ impl AppState {
                     }
                 }
 
-                if let (Some(inter_market), Some((limits, bid_rate, offer_rate))) =
-                    (inter_market, inter_community_rates)
-                {
-                    applied_limits.push(self.tariff.inter_community_record(
-                        &inter_market,
-                        limits,
-                        dynamic_grid,
-                        now,
-                    ));
+                if let Some(inter_market) = inter_market {
+                    // Each community's order is priced from its own tariff and source.
+                    let mut rates: HashMap<String, (f64, f64)> = HashMap::new();
+                    for (community_name, _, _) in &inter_community_forecasts {
+                        let dynamic_grid = self
+                            .inter_community_tariffs
+                            .dynamic_grid(community_name, timeslot);
+                        if dynamic_grid.is_none()
+                            && self.inter_community_tariffs.expects_dynamic_grid(community_name)
+                        {
+                            warn!(
+                                "No dynamic grid price for community {} (delivery {}); its \
+                                 inter-community ceiling uses the constant tariff",
+                                community_name, timeslot
+                            );
+                        }
+                        match self.tariff.inter_community_limits(
+                            community_name,
+                            timeslot,
+                            dynamic_grid,
+                        ) {
+                            Ok(limits) => {
+                                let (bid_rate, offer_rate) =
+                                    limits.rates_at(now, open_time, close_time);
+                                info!(
+                                    "Inter-community market, community {}, delivery {}: \
+                                     limits {:.4}..{:.4}, bid rate {:.4}, offer rate {:.4}",
+                                    community_name,
+                                    timeslot,
+                                    limits.min_rate,
+                                    limits.max_rate,
+                                    bid_rate,
+                                    offer_rate
+                                );
+                                applied_limits.push(self.tariff.inter_community_record(
+                                    &inter_market,
+                                    community_name,
+                                    limits,
+                                    dynamic_grid,
+                                    now,
+                                ));
+                                rates.insert(community_name.clone(), (bid_rate, offer_rate));
+                            }
+                            Err(e) => error!(
+                                "No inter-community order for community {} (delivery {}): {:#}",
+                                community_name, timeslot, e
+                            ),
+                        }
+                    }
                     self.publish_inter_community_orders(
                         &inter_market,
                         timeslot,
                         now,
-                        bid_rate,
-                        offer_rate,
+                        &rates,
                         &trader,
                         inter_community_forecasts,
                     )
@@ -744,14 +762,16 @@ impl AppState {
 
             applied_limits.retain(|limits| {
                 stored_limits
-                    .get(&limits.market_id)
+                    .get(&(limits.market_id.clone(), limits.community_name.clone()))
                     .is_none_or(|stored| !stored.same_limits(limits))
             });
             match self.api_adapter.forward_price_limits(&applied_limits).await {
                 Ok(()) => stored_limits.extend(
                     applied_limits
                         .into_iter()
-                        .map(|limits| (limits.market_id.clone(), limits)),
+                        .map(|limits| {
+                            ((limits.market_id.clone(), limits.community_name.clone()), limits)
+                        }),
                 ),
                 Err(e) => warn!("Failed to store the price limits of this tick: {}", e),
             }

@@ -152,9 +152,10 @@ export interface TradedEnergyResponse {
 export type GridPriceSource = 'Dynamic' | 'Constant';
 
 // Returned by GET /price-limits: the price range the community client applied
-// to one market's orders, per kWh, and the tariff components it was built from.
-// `grid`/`grid_source` are null for a community's own market, whose price is
-// energy-only; the inter-community market's ceiling is `energy + grid`.
+// to a community's orders in one market, per kWh, and the tariff components it
+// was built from. A community's own market has one record with null
+// `grid`/`grid_source` (energy-only price). The inter-community market has one
+// record per participating community, with ceiling `energy + grid`.
 export interface MarketPriceLimitsSchema {
   market_id: string;
   community_name: string;

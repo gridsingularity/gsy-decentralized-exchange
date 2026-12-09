@@ -1,6 +1,9 @@
 use chrono::TimeZone;
 use chrono_tz::Europe::Zurich;
-use gsy_community_client::tariffs::{delivery_year, PriceLimits, StaticTariff, TariffComponents};
+use gsy_community_client::tariffs::{
+    delivery_year, DynamicTariffClient, InterCommunityTariffs, PriceLimits, StaticTariff,
+    TariffComponents, TariffSource, TariffSources,
+};
 use gsy_offchain_primitives::db_api_schema::market::MarketTopologySchema;
 use gsy_offchain_primitives::db_api_schema::price_limits::{
     GridPriceSource, MarketPriceLimitsSchema,
@@ -189,11 +192,11 @@ fn inter_community_ceiling_adds_the_dynamic_grid_price() {
     let tariff = StaticTariff::bundled().unwrap();
     let slot = zurich(2026, 12, 9, 18, 0);
 
-    let limits = tariff.inter_community_limits(slot, Some(0.1647)).unwrap();
+    let limits = tariff.inter_community_limits("GaramèDistrict", slot, Some(0.1647)).unwrap();
     assert_eq!(limits.min_rate, 0.06);
     assert_close(limits.max_rate, 0.2887, "evening peak");
 
-    let limits = tariff.inter_community_limits(slot, Some(0.0302)).unwrap();
+    let limits = tariff.inter_community_limits("GaramèDistrict", slot, Some(0.0302)).unwrap();
     assert_close(limits.max_rate, 0.1542, "night");
 }
 
@@ -201,11 +204,11 @@ fn inter_community_ceiling_adds_the_dynamic_grid_price() {
 fn inter_community_ceiling_falls_back_to_the_standard_grid_price() {
     let tariff = StaticTariff::bundled().unwrap();
 
-    let limits = tariff.inter_community_limits(zurich(2026, 12, 9, 18, 0), None).unwrap();
+    let limits = tariff.inter_community_limits("GaramèDistrict", zurich(2026, 12, 9, 18, 0), None).unwrap();
     assert_eq!(limits.min_rate, 0.06);
     assert_close(limits.max_rate, 0.2210, "2026");
 
-    let limits = tariff.inter_community_limits(zurich(2027, 1, 1, 0, 0), None).unwrap();
+    let limits = tariff.inter_community_limits("GaramèDistrict", zurich(2027, 1, 1, 0, 0), None).unwrap();
     assert_close(limits.max_rate, 0.2140, "2027");
 }
 
@@ -214,9 +217,9 @@ fn inter_community_limits_reject_an_unusable_grid_price() {
     let tariff = StaticTariff::bundled().unwrap();
     let slot = zurich(2026, 12, 9, 18, 0);
 
-    assert!(tariff.inter_community_limits(slot, Some(-0.01)).is_err());
-    assert!(tariff.inter_community_limits(slot, Some(f64::NAN)).is_err());
-    assert!(tariff.inter_community_limits(slot, Some(0.0)).is_ok());
+    assert!(tariff.inter_community_limits("GaramèDistrict", slot, Some(-0.01)).is_err());
+    assert!(tariff.inter_community_limits("GaramèDistrict", slot, Some(f64::NAN)).is_err());
+    assert!(tariff.inter_community_limits("GaramèDistrict", slot, Some(0.0)).is_ok());
 }
 
 #[test]
@@ -249,7 +252,7 @@ fn rates_ramp_towards_each_other_over_the_market_window() {
 fn rates_stay_within_the_limits_outside_the_market_window() {
     let delivery = zurich(2026, 12, 9, 13, 0);
     let (open, close) = (delivery - 180 * 60, delivery - 60 * 60);
-    let limits = StaticTariff::bundled().unwrap().inter_community_limits(delivery, Some(0.0894)).unwrap();
+    let limits = StaticTariff::bundled().unwrap().inter_community_limits("GaramèDistrict", delivery, Some(0.0894)).unwrap();
 
     assert_eq!(limits.rates_at(open - 600, open, close), (limits.min_rate, limits.max_rate));
     assert_eq!(limits.rates_at(close + 600, open, close), (limits.max_rate, limits.min_rate));
@@ -263,7 +266,7 @@ fn inter_community_rates_sit_above_the_intra_community_ones() {
     let delivery = zurich(2026, 12, 9, 13, 0);
     let (open, close) = (delivery - 180 * 60, delivery - 60 * 60);
     let intra = tariff.intra_community_limits("GaramèDistrict", delivery).unwrap();
-    let inter = tariff.inter_community_limits(delivery, Some(0.0302)).unwrap();
+    let inter = tariff.inter_community_limits("GaramèDistrict", delivery, Some(0.0302)).unwrap();
 
     for now in (open..=close).step_by(300) {
         let (intra_bid, intra_offer) = intra.rates_at(now, open, close);
@@ -313,16 +316,18 @@ fn inter_community_record_states_the_grid_price_and_its_source() {
     let slot = zurich(2026, 12, 9, 18, 0);
     let market = market("INTER_COMMUNITY", slot);
 
-    let limits = tariff.inter_community_limits(slot, Some(0.1647)).unwrap();
-    let dynamic = tariff.inter_community_record(&market, limits, Some(0.1647), slot);
+    let limits = tariff.inter_community_limits("GaramèDistrict", slot, Some(0.1647)).unwrap();
+    let dynamic = tariff.inter_community_record(&market, "GaramèDistrict", limits, Some(0.1647), slot);
+    assert_eq!(dynamic.market_id, "market_of_INTER_COMMUNITY");
+    assert_eq!(dynamic.community_name, "GaramèDistrict");
     assert_eq!(dynamic.grid, Some(0.1647));
     assert_eq!(dynamic.grid_source, Some(GridPriceSource::Dynamic));
     assert_eq!(dynamic.energy, 0.1240);
     assert_close(dynamic.max_rate, 0.2887, "dynamic ceiling");
     assert_close(dynamic.energy + dynamic.grid.unwrap(), dynamic.max_rate, "components");
 
-    let limits = tariff.inter_community_limits(slot, None).unwrap();
-    let fallback = tariff.inter_community_record(&market, limits, None, slot);
+    let limits = tariff.inter_community_limits("GaramèDistrict", slot, None).unwrap();
+    let fallback = tariff.inter_community_record(&market, "GaramèDistrict", limits, None, slot);
     assert_eq!(fallback.grid, Some(0.0970));
     assert_eq!(fallback.grid_source, Some(GridPriceSource::Constant));
     assert_close(fallback.max_rate, 0.2210, "fallback ceiling");
@@ -330,4 +335,84 @@ fn inter_community_record_states_the_grid_price_and_its_source() {
     assert!(!dynamic.same_limits(&fallback));
     let later = MarketPriceLimitsSchema { creation_time: dynamic.creation_time + 300, ..dynamic.clone() };
     assert!(dynamic.same_limits(&later));
+}
+
+const TWO_COMMUNITY_TARIFF: &str = r#"{ "2026": {
+    "default": { "energy": 0.1240, "grid": 0.0970, "taxes": 0.0525, "injection": 0.06 },
+    "NewCommunity": { "energy": 0.20, "grid": 0.05, "taxes": 0.03, "injection": 0.08 }
+} }"#;
+
+#[test]
+fn tariff_sources_map_communities_and_default_the_rest() {
+    let sources =
+        TariffSources::parse(" GaramèDistrict=aem_dynamic, NewCommunity = default ,").unwrap();
+
+    assert_eq!(sources.of("GaramèDistrict"), TariffSource::AemDynamic);
+    assert_eq!(sources.of("NewCommunity"), TariffSource::Default);
+    assert_eq!(sources.of("NeverMentioned"), TariffSource::Default);
+    assert_eq!(TariffSources::parse("").unwrap().of("GaramèDistrict"), TariffSource::Default);
+}
+
+#[test]
+fn malformed_tariff_sources_are_rejected() {
+    for config in [
+        "GaramèDistrict",
+        "GaramèDistrict=entsoe",
+        "=aem_dynamic",
+        "GaramèDistrict=aem_dynamic,GaramèDistrict=default",
+    ] {
+        assert!(TariffSources::parse(config).is_err(), "{config} must be rejected");
+    }
+}
+
+/// Two communities in the same inter-community market and slot: the one mapped to the
+/// dynamic source gets its grid price, the other the grid component of its own tariff.
+#[test]
+fn inter_community_limits_differ_per_community_source() {
+    let tariff = StaticTariff::from_json(TWO_COMMUNITY_TARIFF).unwrap();
+    let slot = zurich(2026, 12, 9, 17, 0);
+    let aem = DynamicTariffClient::new(reqwest::Client::new(), Some(String::new()));
+    let recorded = include_str!("fixtures/aem_tariffe_2026-12-09.json");
+    aem.store(
+        chrono::NaiveDate::from_ymd_opt(2026, 12, 9).unwrap(),
+        gsy_community_client::tariffs::aem_dynamic::parse_response(recorded).unwrap(),
+        &tariff,
+    );
+    let tariffs = InterCommunityTariffs::new(
+        TariffSources::parse("GaramèDistrict=aem_dynamic").unwrap(),
+        aem,
+    );
+    let limits = |community: &str| {
+        tariff
+            .inter_community_limits(community, slot, tariffs.dynamic_grid(community, slot))
+            .unwrap()
+    };
+
+    assert_eq!(tariffs.dynamic_grid("GaramèDistrict", slot), Some(0.1647));
+    assert_eq!(tariffs.dynamic_grid("NewCommunity", slot), None);
+    assert_eq!(limits("GaramèDistrict").min_rate, 0.06);
+    assert_close(limits("GaramèDistrict").max_rate, 0.2887, "dynamic source");
+    assert_eq!(limits("NewCommunity").min_rate, 0.08);
+    assert_close(limits("NewCommunity").max_rate, 0.25, "default source");
+
+    let market = market("INTER_COMMUNITY", slot);
+    let record = tariff.inter_community_record(&market, "NewCommunity", limits("NewCommunity"), None, slot);
+    assert_eq!(record.community_name, "NewCommunity");
+    assert_eq!(record.grid, Some(0.05));
+    assert_eq!(record.grid_source, Some(GridPriceSource::Constant));
+}
+
+/// A community on the default source never waits for a dynamic price; one on a dynamic
+/// source does only while that source is switched on.
+#[test]
+fn only_communities_on_an_enabled_dynamic_source_expect_a_dynamic_price() {
+    let sources = || TariffSources::parse("GaramèDistrict=aem_dynamic").unwrap();
+    let client = |url: &str| DynamicTariffClient::new(reqwest::Client::new(), Some(url.to_string()));
+
+    let enabled = InterCommunityTariffs::new(sources(), client("http://127.0.0.1:9/tariffe"));
+    assert!(enabled.expects_dynamic_grid("GaramèDistrict"));
+    assert!(!enabled.expects_dynamic_grid("NewCommunity"));
+
+    let disabled = InterCommunityTariffs::new(sources(), client(""));
+    assert!(!disabled.expects_dynamic_grid("GaramèDistrict"));
 }

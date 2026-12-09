@@ -7,16 +7,22 @@ use mongodb::bson::doc;
 pub struct PriceLimitsService(pub(crate) Coll<MarketPriceLimitsSchema>);
 
 impl PriceLimitsService {
-    /// Store the limits of each market, replacing what was stored for the same `market_id`.
+    /// Store each record, replacing what was stored for the same market and community. The
+    /// inter-community market holds one record per participating community.
     #[tracing::instrument(name = "Saving market price limits to database", skip(self, limits))]
     pub async fn upsert(&self, limits: Vec<MarketPriceLimitsSchema>) -> Result<usize> {
         let count = limits.len();
         for record in limits {
             let market_id = record.market_id.clone();
+            let community_name = record.community_name.clone();
             self.0
-                .replace_one_upsert(doc! {"market_id": &market_id}, record, |stored| {
-                    stored.market_id == market_id
-                })
+                .replace_one_upsert(
+                    doc! {"market_id": &market_id, "community_name": &community_name},
+                    record,
+                    |stored| {
+                        stored.market_id == market_id && stored.community_name == community_name
+                    },
+                )
                 .await?;
         }
         Ok(count)

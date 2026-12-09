@@ -97,8 +97,9 @@ export default function MarketView({
     let cancelled = false;
     setLimits([]);
     if (!communityName) return;
+    // Not filtered by community name: the inter-community market's records
+    // carry the names of the participating communities.
     getPriceLimits({
-      community_name: communityName,
       start_time: window.start,
       end_time: window.end,
     }).then((all) => {

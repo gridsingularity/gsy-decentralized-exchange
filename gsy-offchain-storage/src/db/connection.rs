@@ -140,15 +140,16 @@ async fn preload(db: &DatabaseWrapper) -> Result<()> {
         );
     }
     db.markets().0.ensure_id_index().await?;
-    // Backs the market_id upsert key of the price limits. Not worth stopping the service for.
+    // Backs the (market_id, community_name) upsert key of the price limits. Not worth stopping
+    // the service for.
     if let Err(e) = db
         .price_limits()
         .0
-        .ensure_unique_index(mongodb::bson::doc! {"market_id": 1})
+        .ensure_unique_index(mongodb::bson::doc! {"market_id": 1, "community_name": 1})
         .await
     {
         tracing::error!(
-            "Failed to create the unique market_id index on price_limits: {:?}. Continuing without it; upserts still work but scan the collection",
+            "Failed to create the unique (market_id, community_name) index on price_limits: {:?}. Continuing without it; upserts still work but scan the collection",
             e
         );
     }

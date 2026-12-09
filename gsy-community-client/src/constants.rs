@@ -19,6 +19,10 @@ pub const EXCLUDED_METERS: [&str; 1] = ["LIC02SM"];
 pub const DEFAULT_SPOT_MARKET_COMMUNITIES: &str =
     "ArenaInnovationCommunity,GaramèDistrict,LugaggiaInnovationCommunity";
 
+/// Default of `INTER_COMMUNITY_TARIFF_SOURCES`: the Swiss pilot sites are AEM customers.
+pub const DEFAULT_INTER_COMMUNITY_TARIFF_SOURCES: &str = "ArenaInnovationCommunity=aem_dynamic,\
+     GaramèDistrict=aem_dynamic,LugaggiaInnovationCommunity=aem_dynamic";
+
 /// Default of `INTER_COMMUNITY_ELIGIBLE_COMMUNITIES`. Arena is left out until its demand is
 /// forecast: without bids its net would be its PV alone.
 pub const DEFAULT_INTER_COMMUNITY_ELIGIBLE_COMMUNITIES: &str =
@@ -128,6 +132,11 @@ pub struct Constants {
     /// inter-community market per delivery slot. Empty disables it: the ceiling then uses
     /// the constant tariff's grid component in every slot.
     pub AEM_DYNAMIC_TARIFF_URL: String,
+    /// The source of the grid price in each community's inter-community ceiling,
+    /// `COMMUNITY=source,...`, parsed by `tariffs::TariffSources::parse`. Sources:
+    /// `aem_dynamic` and `default`, the tariff file's grid component, which also applies to
+    /// every community not listed.
+    pub INTER_COMMUNITY_TARIFF_SOURCES: String,
 }
 
 impl Constants {
@@ -204,6 +213,10 @@ impl Constants {
             AEM_DYNAMIC_TARIFF_URL: read_env_or(
                 "AEM_DYNAMIC_TARIFF_URL",
                 "https://servizi.aemsa.ch/tariffe".to_string(),
+            ),
+            INTER_COMMUNITY_TARIFF_SOURCES: read_env_or(
+                "INTER_COMMUNITY_TARIFF_SOURCES",
+                DEFAULT_INTER_COMMUNITY_TARIFF_SOURCES.to_string(),
             ),
         }
     }

@@ -18,12 +18,18 @@ fn intra(market_id: &str, community_name: &str, time_slot: u32) -> MarketPriceLi
     }
 }
 
-fn inter(market_id: &str, time_slot: u32, grid: f64, source: GridPriceSource) -> MarketPriceLimitsSchema {
+fn inter(
+    market_id: &str,
+    community_name: &str,
+    time_slot: u32,
+    grid: f64,
+    source: GridPriceSource,
+) -> MarketPriceLimitsSchema {
     MarketPriceLimitsSchema {
         max_rate: ((0.124 + grid) * 1e4).round() / 1e4,
         grid: Some(grid),
         grid_source: Some(source),
-        ..intra(market_id, "INTER_COMMUNITY", time_slot)
+        ..intra(market_id, community_name, time_slot)
     }
 }
 
@@ -50,7 +56,7 @@ async fn get(address: &str, query: &str) -> Vec<MarketPriceLimitsSchema> {
 async fn posted_price_limits_are_returned_by_market_id() {
     let app = init_app().await;
     let lugaggia = intra("market_lic", "LugaggiaInnovationCommunity", 1_796_817_600);
-    let shared = inter("market_inter", 1_796_817_600, 0.0894, GridPriceSource::Dynamic);
+    let shared = inter("market_inter", "GaramèDistrict", 1_796_817_600, 0.0894, GridPriceSource::Dynamic);
 
     let response = post(&app.address, &[lugaggia.clone(), shared.clone()]).await;
     assert!(response.status().is_success());
@@ -61,13 +67,13 @@ async fn posted_price_limits_are_returned_by_market_id() {
     assert!(get(&app.address, "market_id=unknown").await.is_empty());
 }
 
-/// The inter-community ceiling of a slot changes when the dynamic price arrives after the
-/// market was first priced with the constant one.
+/// A community's inter-community ceiling changes when the dynamic price arrives after its
+/// order was first priced with the constant one.
 #[tokio::test]
-async fn reposting_a_market_replaces_its_limits() {
+async fn reposting_a_community_replaces_its_limits() {
     let app = init_app().await;
-    let fallback = inter("market_inter", 1_796_817_600, 0.097, GridPriceSource::Constant);
-    let dynamic = inter("market_inter", 1_796_817_600, 0.1647, GridPriceSource::Dynamic);
+    let fallback = inter("market_inter", "GaramèDistrict", 1_796_817_600, 0.097, GridPriceSource::Constant);
+    let dynamic = inter("market_inter", "GaramèDistrict", 1_796_817_600, 0.1647, GridPriceSource::Dynamic);
 
     post(&app.address, &[fallback]).await;
     post(&app.address, &[dynamic.clone()]).await;
@@ -110,4 +116,23 @@ async fn malformed_price_limits_are_rejected() {
         .unwrap();
     assert!(response.status().is_client_error());
     assert!(get(&app.address, "").await.is_empty());
+}
+
+/// Each community in the inter-community market is priced from its own source.
+#[tokio::test]
+async fn inter_community_market_holds_one_record_per_community() {
+    let app = init_app().await;
+    let slot = 1_796_817_600;
+    let dynamic = inter("market_inter", "GaramèDistrict", slot, 0.1647, GridPriceSource::Dynamic);
+    let default = inter("market_inter", "NewCommunity", slot, 0.097, GridPriceSource::Constant);
+    post(&app.address, &[dynamic.clone(), default.clone()]).await;
+
+    let later = inter("market_inter", "NewCommunity", slot, 0.09, GridPriceSource::Constant);
+    post(&app.address, &[later.clone()]).await;
+
+    assert_eq!(get(&app.address, "market_id=market_inter").await, vec![dynamic, later.clone()]);
+    assert_eq!(
+        get(&app.address, "market_id=market_inter&community_name=NewCommunity").await,
+        vec![later]
+    );
 }
