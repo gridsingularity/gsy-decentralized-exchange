@@ -115,15 +115,16 @@ partition calculates its own clearing volume and price.
 
 The matching algorithm executes:
 
-1. **Preference phase**: eligible partner preferences are matched first.
+1. **Preference phase**: eligible partner and source preferences are matched first.
 2. **Standard phase**: remaining bids/offers run through the configured
    `pay_as_bid` or `pay_as_clear` algorithm.
 
 Self-trades (equal `created_by`) are rejected in both phases and on-chain.
-Both bids and offers use `requirements.trading_partner_id`, compared with the
-counterparty's `created_by`. At least one side must name a preferred partner.
-One-sided preferences are valid, but every declared preference must identify
-the actual counterparty: when both sides declare partners, they must be reciprocal.
+Both sides may list preferred owners. If both lists are populated, each must include the
+other order's owner. A bid may also list preferred sources: the offer's single source must
+match one entry exactly (GREEN does not imply PV). Offer source preferences are metadata.
+At least one applicable list must be populated, and all populated criteria must agree.
+List order is not a ranking. A preferred rate alone does not qualify a pair.
 
 For each side, the effective rate is its non-zero `preferred_energy_rate`, or
 its normal `energy_rate` when the preferred rate is absent (zero on-chain).
@@ -136,8 +137,13 @@ For example, a preferred bid of 15 and offer of 12 are matched at 15. If the bid
 effective rate is below the offer's, no preferred match is possible.
 The orders remain eligible for standard matching at their normal rates,
 as do orders whose preferred partners are missing or incompatible. A preference
-is not an exclusive trading restriction. Allocation follows input order, not
-guaranteed insertion order; there is no explicit preference price/time priority.
+is not an exclusive trading restriction. Within a market and delivery slot,
+the oldest eligible counterparty fills first, using the original on-chain
+placement (block number and log index), not the publisher's creation time.
+Partial fills keep that priority; a newly submitted order starts at the back.
+This requires placement logs indexed with FIFO support. Orders indexed before
+that point have no recorded log position; do not carry an open book across
+the cutover without rebuilding those positions from chain history.
 
 Each result records `MatchType::Preferred` or `MatchType::Standard`. Residuals
 inherit the original metadata and receive new IDs. Subsequent fills consume

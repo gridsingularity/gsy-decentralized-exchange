@@ -1,0 +1,23 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "$id": "int.recovery.sync.request.v1",
+  "type": "object",
+  "properties": {
+    "requestId": { "type": "string", "minLength": 1 },
+    "operation": { "const": "recovery.sync" },
+    "payload": { "$ref": "#/$defs/packet" }
+  },
+  "required": ["requestId", "operation", "payload"],
+  "$defs": {
+    "packet": {
+      "type": "object",
+      "properties": {
+        "service": { "type": "string", "pattern": "^[a-zA-Z0-9-]{1,64}$" },
+        "nonce": { "type": "string", "pattern": "^[0-9a-f]{24}$" },
+        "body": { "type": "string", "minLength": 32, "maxLength": 1048608, "pattern": "^(?:[0-9a-f]{2})+$" }
+      },
+      "required": ["service", "nonce", "body"],
+      "additionalProperties": false
+    }
+  }
+}

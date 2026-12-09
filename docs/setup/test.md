@@ -156,8 +156,10 @@ still includes `residual_lifecycle.feature`. An explicit `E2E_FEATURE_PATH` over
 runs only the requested path. The policy cases cover buyer-only, seller-only and
 reciprocal preferences, absent preferred rates, preferred prices outside normal
 limits, pay-as-bid matching for compatible unequal rates, and standard fallback
-for incompatible partners or rates. They verify indexed values, on-chain
-matching and the match-type flag in transaction calldata. Residual cases cover
+for incompatible partners or rates. The FIFO case skips an older offer with the wrong
+source and picks the oldest eligible offer, not the cheapest or the first listed owner.
+The policy scenarios verify indexed values and the match-type flag in transaction
+calldata. The EWDS order-event scenarios check both lists after indexing. Residual cases cover
 bids and offers consumed in the same batch or a later cycle, checking ID
 continuity, metadata, statuses and exactly-once matching. These focused cases
 do not exercise penalty scheduling.
@@ -502,7 +504,7 @@ Before running:
   and use the resulting `contracts-output/addresses.env`. Older deployments
   do not provide the DD-423 fill, expiry and delivery-verification lifecycle.
 - For EWDS, update the existing `order`/`orderTest` topic schema from
-  `schemas/ewds/intelligent/int.order.event.v1.json`. It must accept both
+  `schemas/ewds/intelligent/int.order.event.v2.json`. It must accept both
   `order.event` and `orderStatus.event`; no new topic is required. Ensure
   the event publish/subscribe channels include that topic.
 - Keep the normal local E2E role grants: the default test wallet creates an

@@ -55,8 +55,7 @@ async fn init_app() -> crate::helpers::TestApp {
 
 // --- Test helpers ---------------------------------------------------
 
-/// Waits until the gateway received `expected` messages. The EVM handler does not expose the
-/// publish task, so its events can only be observed at the gateway.
+/// Wait for the outbox worker to deliver the expected messages.
 async fn wait_for_gateway_messages(
     server: &MockServer,
     expected: usize,
@@ -74,7 +73,7 @@ async fn wait_for_gateway_messages(
     panic!("gateway did not receive {} message(s) in time", expected);
 }
 
-/// Gives a spawned publish task time to run, then asserts the gateway received nothing more.
+/// Check that there was no further gateway POST during the observation window.
 async fn assert_no_further_gateway_messages(server: &MockServer, expected: usize) {
     tokio::time::sleep(Duration::from_millis(300)).await;
     assert_eq!(server.received_requests().await.unwrap().len(), expected);
@@ -102,7 +101,12 @@ fn market_event_dto() -> EwdsMarketDto {
 fn evm_handler(app: &crate::helpers::TestApp, server: &MockServer) -> OffchainStorageEvmHandler {
     OffchainStorageEvmHandler {
         db: app.db_wrapper.clone(),
-        event_publisher: Some(EwdsEventPublisher::new(test_config(server.uri()))),
+        event_publisher: Some({
+            let publisher =
+                EwdsEventPublisher::new(app.db_wrapper.clone(), test_config(server.uri()));
+            tokio::spawn(publisher.clone().run());
+            publisher
+        }),
     }
 }
 
@@ -135,10 +139,10 @@ fn order_placed_event(order_id: [u8; 16], is_bid: bool) -> OrderPlacedFilter {
         creation_time: 900,
         energy: 20_000,
         energy_rate: 3_000,
-        energy_source_preference: 0,
+        energy_source_mask: 0,
         energy_type: 0,
         is_bid,
-        preferred_trading_partner: [0; 16],
+        preferred_trading_partners: vec![],
         preferred_energy_rate: 0,
     }
 }
@@ -150,7 +154,7 @@ async fn seed_match_orders(app: &crate::helpers::TestApp) {
     };
     for (id, is_bid) in [(crate::helpers::entity_bytes(0x02), true), (crate::helpers::entity_bytes(0x03), false)] {
         handler
-            .handle_order_placed(order_placed_event(id, is_bid), 950)
+            .handle_order_placed(order_placed_event(id, is_bid), 950, (1, 0))
             .await
             .unwrap();
     }
@@ -289,12 +293,14 @@ fn trade(trade_uuid: &str, creation_time: u64) -> DbTradeSchema {
 #[tokio::test]
 async fn publish_trade_event_sends_event_on_events_channel() {
     let server = mock_gateway().await;
-    let publisher = EwdsEventPublisher::new(test_config(server.uri()));
+    let app = init_app().await;
+    let publisher = EwdsEventPublisher::new(app.db_wrapper.clone(), test_config(server.uri()));
 
     publisher
         .publish_trade_event(vec![trade("trade-1", 950)])
         .await
         .unwrap();
+    assert!(publisher.deliver_next().await.unwrap());
 
     let requests = server.received_requests().await.unwrap();
     assert_eq!(requests.len(), 1, "expected exactly one gateway POST");
@@ -309,12 +315,14 @@ async fn publish_trade_event_sends_event_on_events_channel() {
     assert_eq!(event["data"].as_array().unwrap().len(), 1);
     assert_eq!(event["data"][0]["tradeId"], json!("trade-1"));
     assert_eq!(event["data"][0]["marketId"], json!("market-1"));
+    stop_app(app).await;
 }
 
 #[tokio::test]
 async fn publish_trade_event_sends_several_trades_in_one_event() {
     let server = mock_gateway().await;
-    let publisher = EwdsEventPublisher::new(test_config(server.uri()));
+    let app = init_app().await;
+    let publisher = EwdsEventPublisher::new(app.db_wrapper.clone(), test_config(server.uri()));
 
     let mut updated = trade("trade-1", 950);
     updated.status_updated_at = Some(ts(1_100));
@@ -322,6 +330,7 @@ async fn publish_trade_event_sends_several_trades_in_one_event() {
         .publish_trade_event(vec![updated, trade("trade-2", 960)])
         .await
         .unwrap();
+    assert!(publisher.deliver_next().await.unwrap());
 
     let requests = server.received_requests().await.unwrap();
     assert_eq!(requests.len(), 1, "expected exactly one gateway POST");
@@ -333,6 +342,7 @@ async fn publish_trade_event_sends_several_trades_in_one_event() {
     assert_eq!(event["data"][0]["timestamp"], epoch_to_rfc3339(950));
     assert_eq!(event["data"][0]["tradeId"], json!("trade-1"));
     assert_eq!(event["data"][1]["tradeId"], json!("trade-2"));
+    stop_app(app).await;
 }
 
 #[tokio::test]
@@ -422,13 +432,15 @@ async fn verification_notifications_preserve_penalized_status_and_match_query_re
 #[tokio::test]
 async fn every_event_gets_its_own_id() {
     let server = mock_gateway().await;
-    let publisher = EwdsEventPublisher::new(test_config(server.uri()));
+    let app = init_app().await;
+    let publisher = EwdsEventPublisher::new(app.db_wrapper.clone(), test_config(server.uri()));
 
     for _ in 0..2 {
         publisher
             .publish_trade_event(vec![trade("trade-1", 950)])
             .await
             .unwrap();
+        assert!(publisher.deliver_next().await.unwrap());
     }
 
     let requests = server.received_requests().await.unwrap();
@@ -442,12 +454,14 @@ async fn every_event_gets_its_own_id() {
         .collect::<Vec<_>>();
     assert_eq!(ids.len(), 2);
     assert_ne!(ids[0], ids[1]);
+    stop_app(app).await;
 }
 
 #[tokio::test]
 async fn publish_clearing_result_event_sends_event_on_events_channel() {
     let server = mock_gateway().await;
-    let publisher = EwdsEventPublisher::new(test_config(server.uri()));
+    let app = init_app().await;
+    let publisher = EwdsEventPublisher::new(app.db_wrapper.clone(), test_config(server.uri()));
     let clearing_result = ClearingResultSchema {
         market_id: "market-1".to_string(),
         clearing_status: ClearingStatus::Final,
@@ -465,6 +479,7 @@ async fn publish_clearing_result_event_sends_event_on_events_channel() {
         .publish_clearing_result_event(vec![clearing_result])
         .await
         .unwrap();
+    assert!(publisher.deliver_next().await.unwrap());
 
     let requests = server.received_requests().await.unwrap();
     assert_eq!(requests.len(), 1, "expected exactly one gateway POST");
@@ -482,17 +497,20 @@ async fn publish_clearing_result_event_sends_event_on_events_channel() {
     assert_eq!(event["data"][0]["marketId"], json!("market-1"));
     assert_eq!(event["data"][0]["numTrades"], json!(2));
     assert_eq!(event["data"][0]["txHash"], json!("0xabc"));
+    stop_app(app).await;
 }
 
 #[tokio::test]
 async fn publish_market_event_sends_event_on_events_channel() {
     let server = mock_gateway().await;
-    let publisher = EwdsEventPublisher::new(test_config(server.uri()));
+    let app = init_app().await;
+    let publisher = EwdsEventPublisher::new(app.db_wrapper.clone(), test_config(server.uri()));
 
     publisher
         .publish_market_event(vec![market_event_dto()], ts(1_200))
         .await
         .unwrap();
+    assert!(publisher.deliver_next().await.unwrap());
 
     let requests = server.received_requests().await.unwrap();
     assert_eq!(requests.len(), 1, "expected exactly one gateway POST");
@@ -518,25 +536,56 @@ async fn publish_market_event_sends_event_on_events_channel() {
             "createdAt": epoch_to_rfc3339(1_699_998_301),
         }])
     );
+    stop_app(app).await;
 }
 
 #[tokio::test]
-async fn publish_does_not_retry_or_panic_when_gateway_rejects_event() {
+async fn enqueue_succeeds_but_delivery_reports_a_gateway_rejection() {
     let server = MockServer::start().await;
     Mock::given(method("POST"))
         .and(path("/api/v2/messages"))
         .respond_with(ResponseTemplate::new(400).set_body_string("invalid topic"))
         .mount(&server)
         .await;
-    let publisher = EwdsEventPublisher::new(test_config(server.uri()));
+    let app = init_app().await;
+    let publisher = EwdsEventPublisher::new(app.db_wrapper.clone(), test_config(server.uri()));
 
-    // The send error is logged inside the task; the task itself must still finish cleanly.
+    // Enqueue succeeds independently of the gateway; failed delivery stays pending.
     publisher
         .publish_market_event(vec![market_event_dto()], ts(1_200))
         .await
-        .expect("publish task should not panic on gateway errors");
+        .unwrap();
+    assert!(publisher.deliver_next().await.is_err());
 
     assert_eq!(server.received_requests().await.unwrap().len(), 1);
+    stop_app(app).await;
+}
+
+#[tokio::test]
+async fn sender_restart_after_gateway_receives_post_reuses_its_id_and_payload() {
+    let app = init_app().await;
+    let slow = MockServer::start().await;
+    Mock::given(method("POST"))
+        .respond_with(ResponseTemplate::new(200).set_delay(Duration::from_secs(30)))
+        .mount(&slow)
+        .await;
+    let mut config = test_config(slow.uri());
+    config.response_send_timeout_ms = 60_000;
+    let publisher = EwdsEventPublisher::new(app.db_wrapper.clone(), config);
+    publisher.publish_trade_event(vec![trade("trade-1", 950)]).await.unwrap();
+    let sending = tokio::spawn(async move { publisher.deliver_next().await });
+    let first = wait_for_gateway_messages(&slow, 1).await.remove(0);
+    sending.abort();
+    assert!(sending.await.unwrap_err().is_cancelled());
+
+    let healthy = mock_gateway().await;
+    let restarted = EwdsEventPublisher::new(app.db_wrapper.clone(), test_config(healthy.uri()));
+    assert!(restarted.deliver_next().await.unwrap());
+    assert!(!restarted.deliver_next().await.unwrap());
+    let repeated = wait_for_gateway_messages(&healthy, 1).await.remove(0);
+    assert_eq!(first.transaction_id, repeated.transaction_id);
+    assert_eq!(first.payload, repeated.payload);
+    stop_app(app).await;
 }
 
 #[test]
@@ -669,7 +718,7 @@ async fn trade_matched_rejects_conflicting_details_without_publishing() {
         db: app.db_wrapper.clone(),
         event_publisher: None,
     }
-    .handle_order_placed(order_placed_event(crate::helpers::entity_bytes(0xff), true), 950)
+    .handle_order_placed(order_placed_event(crate::helpers::entity_bytes(0xff), true), 950, (1, 0))
     .await
     .unwrap();
 
@@ -846,7 +895,7 @@ async fn trade_matched_replay_completes_a_partially_persisted_fill() {
     // Closure can be indexed before this delayed match is retried.
     app.db_wrapper
         .orders()
-        .expire_market_orders(&bytes16_to_uuid_string(event.market_id), ts(1_150))
+        .expire_market_orders(&bytes16_to_uuid_string(event.market_id), ts(1_150), false)
         .await
         .unwrap();
     for (index, timestamp) in [1_100, 1_101].into_iter().enumerate() {
@@ -913,7 +962,7 @@ async fn replay_resolves_missing_orders_without_rewinding_verified_orders() {
     };
     let event = trade_matched_event();
     let bid = order_placed_event(event.bid_id, true);
-    handler.handle_order_placed(bid.clone(), 950).await.unwrap();
+    handler.handle_order_placed(bid.clone(), 950, (1, 0)).await.unwrap();
     // A missing offer defers the match before any trade/status write.
     assert!(handler
         .handle_trade_matched(event.clone(), 1_100)
@@ -938,7 +987,7 @@ async fn replay_resolves_missing_orders_without_rewinding_verified_orders() {
     imported.status = OrderStatus::Cancelled;
     orders.insert_orders(vec![imported]).await.unwrap();
     handler
-        .handle_order_placed(order_placed_event(event.offer_id, false), 950)
+        .handle_order_placed(order_placed_event(event.offer_id, false), 950, (1, 0))
         .await
         .unwrap();
     handler
@@ -956,7 +1005,7 @@ async fn replay_resolves_missing_orders_without_rewinding_verified_orders() {
         )
         .await
         .unwrap();
-    handler.handle_order_placed(bid, 950).await.unwrap();
+    handler.handle_order_placed(bid, 950, (1, 0)).await.unwrap();
     handler.handle_trade_matched(event, 1_100).await.unwrap();
     let orders = app.db_wrapper.orders().get_all_orders().await.unwrap();
     assert_eq!(orders.len(), 2);
@@ -1118,15 +1167,27 @@ async fn order_status_notifications_follow_consumed_orders_and_independent_resid
             event_publisher: None,
         };
         silent
-            .handle_order_placed(order_placed_event(other_id, !residual_is_bid), 950)
+            .handle_order_placed(order_placed_event(other_id, !residual_is_bid), 950, (1, 0))
             .await
             .unwrap();
         let mut parent = order_placed_event(parent_id, residual_is_bid);
         parent.energy = 30_000;
-        handler.handle_order_placed(parent, 960).await.unwrap();
+        handler.handle_order_placed(parent, 960, (1, 0)).await.unwrap();
         let messages = wait_for_gateway_messages(&server, 1).await;
         assert_order_status_event(&app, &messages, &[(parent_id, OrderStatus::Submitted)], 960)
             .await;
+
+        let mut residual = order_placed_event(crate::helpers::entity_bytes(0x07), residual_is_bid);
+        residual.energy = 10_000;
+        handler.handle_order_placed(residual, 1_100, (1, 0)).await.unwrap();
+        let messages = wait_for_gateway_messages(&server, 2).await;
+        assert_order_status_event(
+            &app,
+            &messages[1..],
+            &[(crate::helpers::entity_bytes(0x07), OrderStatus::Submitted)],
+            1_100,
+        )
+        .await;
 
         let mut matched_event = trade_matched_event();
         if residual_is_bid {
@@ -1135,7 +1196,7 @@ async fn order_status_notifications_follow_consumed_orders_and_independent_resid
             matched_event.residual_offer_id = crate::helpers::entity_bytes(0x07);
         }
         handler.handle_trade_matched(matched_event, 1_100).await.unwrap();
-        let messages = wait_for_gateway_messages(&server, 3).await;
+        let messages = wait_for_gateway_messages(&server, 4).await;
         let bid_status = if residual_is_bid {
             OrderStatus::PartiallyFilled
         } else {
@@ -1148,20 +1209,8 @@ async fn order_status_notifications_follow_consumed_orders_and_independent_resid
         };
         assert_order_status_event(
             &app,
-            &messages[1..],
+            &messages[2..],
             &[(crate::helpers::entity_bytes(0x02), bid_status), (crate::helpers::entity_bytes(0x03), offer_status)],
-            1_100,
-        )
-        .await;
-
-        let mut residual = order_placed_event(crate::helpers::entity_bytes(0x07), residual_is_bid);
-        residual.energy = 10_000;
-        handler.handle_order_placed(residual, 1_100).await.unwrap();
-        let messages = wait_for_gateway_messages(&server, 4).await;
-        assert_order_status_event(
-            &app,
-            &messages[3..],
-            &[(crate::helpers::entity_bytes(0x07), OrderStatus::Submitted)],
             1_100,
         )
         .await;
@@ -1252,7 +1301,7 @@ async fn market_closure_notifies_only_newly_expired_orders_in_that_market() {
             placed.market_id = crate::helpers::entity_bytes(0x09);
         }
         quiet_handler
-            .handle_order_placed(placed, 950)
+            .handle_order_placed(placed, 950, (1, 0))
             .await
             .unwrap();
         app.db_wrapper
@@ -1308,8 +1357,8 @@ async fn failed_order_indexing_does_not_publish_status_notifications() {
     let server = mock_gateway().await;
     let handler = evm_handler(&app, &server);
     let mut placed = order_placed_event(crate::helpers::entity_bytes(0x02), true);
-    placed.preferred_trading_partner = crate::helpers::entity_bytes(0x99);
-    assert!(handler.handle_order_placed(placed, 950).await.is_err());
+    placed.preferred_trading_partners = vec![crate::helpers::entity_bytes(0x99)];
+    assert!(handler.handle_order_placed(placed, 950, (1, 0)).await.is_err());
     assert!(handler
         .handle_order_cancelled(
             OrderCancelledFilter {
@@ -1995,5 +2044,71 @@ async fn event_subscriber_skips_bad_messages_and_saves_the_next_one() {
     assert_eq!(facilities, vec![facility("facility-1", "owner-1")]);
     assert!(stored(app.db_wrapper.sites()).await.is_empty());
 
+    stop_app(app).await;
+}
+
+#[tokio::test]
+async fn subscriber_recovers_saved_topology_before_new_updates_without_gateway_replay() {
+    use mongodb::bson::{doc, Document};
+    let app = init_app().await;
+    let server = MockServer::start().await;
+    let old = event(
+        EwdsEventType::Facility,
+        "old",
+        json!([facility_json("f", "owner-1")]),
+    );
+    let new = event(
+        EwdsEventType::Facility,
+        "new",
+        json!([facility_json("f", "owner-2")]),
+    );
+    let topic = old.event_type.as_str();
+    let inbox = app.db_wrapper.collection::<Document>("ewds_ingress");
+    // The old head was persisted and applied immediately before a crash.
+    handle_event(&app.db_wrapper, old.clone()).await.unwrap();
+    inbox
+        .insert_one(
+            doc! {"_id":topic, "event_id":"old", "payload":serde_json::to_string(&old).unwrap()},
+        )
+        .await
+        .unwrap();
+    crate::helpers::restart(&app).await;
+    Mock::given(method("GET"))
+        .and(path("/api/v2/messages"))
+        .respond_with(ResponseTemplate::new(200).set_body_json(json!([
+            {"topicName":"facility","payload":serde_json::to_string(&new).unwrap()},
+            {"topicName":"facility","payload":serde_json::to_string(&old).unwrap()}
+        ])))
+        .mount(&server)
+        .await;
+    let subscriber = tokio::spawn(start_ewds_event_subscriber(
+        app.db_wrapper.clone(),
+        test_config(server.uri()),
+    ));
+    tokio::time::timeout(Duration::from_secs(10), async {
+        while inbox
+            .find_one(doc! {"_id":{"topic":topic,"event":"new"}})
+            .await
+            .unwrap()
+            .is_none()
+        {
+            tokio::time::sleep(Duration::from_millis(20)).await;
+        }
+    })
+    .await
+    .unwrap();
+    assert_eq!(
+        stored(app.db_wrapper.facilities()).await,
+        vec![facility("f", "owner-2")]
+    );
+    assert_eq!(
+        app.db_wrapper
+            .facilities()
+            .count_documents(doc! {"facility_id":"f"})
+            .await
+            .unwrap(),
+        2
+    );
+    subscriber.abort();
     stop_app(app).await;
 }

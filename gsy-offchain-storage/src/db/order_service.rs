@@ -1,4 +1,4 @@
-use crate::db::DatabaseWrapper;
+use crate::db::{pending_events::UnresolvedEvent, DatabaseWrapper};
 use anyhow::Result;
 use chrono::{DateTime, Utc};
 use futures::TryStreamExt;
@@ -41,6 +41,23 @@ pub async fn init_orders(db: &DatabaseWrapper) -> Result<()> {
             .create_index(IndexModel::builder().keys(doc! {key: 1}).build())
             .await?;
     }
+    controller
+        .create_index(
+            IndexModel::builder()
+                .keys(doc! {"placement.block": 1, "placement.log": 1})
+                .options(IndexOptions::builder()
+                    .partial_filter_expression(doc! {"indexed_placement": true}).build())
+                .build(),
+        )
+        .await?;
+    controller
+        .create_index(
+            IndexModel::builder()
+                .keys(doc! {"expiry_notification_batch": 1})
+                .options(IndexOptions::builder().sparse(true).build())
+                .build(),
+        )
+        .await?;
     Ok(())
 }
 
@@ -87,9 +104,12 @@ impl OrderService {
     }
 
     /// The first chain placement supersedes an import. Replays must not rewind lifecycle state.
-    pub async fn record_placement(&self, order: &DbOrderSchema) -> Result<()> {
+    pub async fn record_placement(&self, order: &DbOrderSchema, position: (u64, u64)) -> Result<()> {
         let mut placement = bson::to_document(order)?;
         placement.insert("indexed_placement", true);
+        placement.insert("placement", doc! {
+            "block": i64::try_from(position.0)?, "log": i64::try_from(position.1)?
+        });
         self.0
             .update_one(
                 doc! {"order_id": &order.order_id},
@@ -100,6 +120,26 @@ impl OrderService {
             )
             .upsert(true)
             .await?;
+        Ok(())
+    }
+
+    /// TradeMatched links an already-placed residual to the order it partially filled.
+    pub async fn inherit_placement(&self, parent: &str, residual: &str) -> Result<()> {
+        let rows = self.0.clone_with_type::<bson::Document>();
+        let parent = rows
+            .find_one(doc! {"order_id": parent, "indexed_placement": true})
+            .projection(doc! {"placement": 1})
+            .await?
+            .ok_or_else(|| UnresolvedEvent(format!("Missing indexed parent {parent}")))?;
+        let result = rows
+            .update_one(
+                doc! {"order_id": residual, "indexed_placement": true},
+                doc! {"$set": {"placement": parent.get_document("placement")?}},
+            )
+            .await?;
+        if result.matched_count == 0 {
+            return Err(UnresolvedEvent(format!("Missing indexed residual {residual}")).into());
+        }
         Ok(())
     }
 
@@ -116,8 +156,22 @@ impl OrderService {
         start_time: Option<DateTime<Utc>>,
         end_time: Option<DateTime<Utc>>,
     ) -> Result<Vec<DbOrderSchema>> {
+        self.query_orders(market_id, start_time, end_time, false)
+            .await
+    }
+
+    pub async fn query_orders(
+        &self,
+        market_id: Option<String>,
+        start_time: Option<DateTime<Utc>>,
+        end_time: Option<DateTime<Utc>>,
+        chain_only: bool,
+    ) -> Result<Vec<DbOrderSchema>> {
         super::pending_events::ensure_ready(&self.0, market_id.as_deref()).await?;
         let mut filter_params = doc! {};
+        if chain_only {
+            filter_params.insert("indexed_placement", true);
+        }
         if let Some(market_id) = market_id {
             filter_params.insert("market_id", market_id);
         }
@@ -143,7 +197,13 @@ impl OrderService {
             (None, None) => {}
         }
 
-        Ok(self.0.find(filter_params).await?.try_collect().await?)
+        let query = self.0.find(filter_params);
+        let query = if chain_only {
+            query.sort(doc! {"placement.block": 1, "placement.log": 1})
+        } else {
+            query
+        };
+        Ok(query.await?.try_collect().await?)
     }
 
     #[tracing::instrument(
@@ -295,26 +355,30 @@ impl OrderService {
         &self,
         market_id: &str,
         block_timestamp: DateTime<Utc>,
-    ) -> Result<UpdateResult> {
-        match self
-            .0
-            .update_many(
-                doc! {
-                    "market_id": market_id,
-                    "status": bson::to_bson(&OrderStatus::Submitted)?,
-                },
-                doc! {"$set": {
-                    "status": bson::to_bson(&OrderStatus::Expired)?,
-                    "status_updated_at": bson::DateTime::from_chrono(block_timestamp),
-                }},
-            )
-            .await
-        {
-            Ok(doc) => Ok(doc),
-            Err(e) => {
-                tracing::error!("Failed to execute query: {:?}", e);
-                Err(anyhow::Error::from(e))
+        notify: bool,
+    ) -> Result<()> {
+        const BATCH_SIZE: i64 = 100;
+        let submitted = doc! {"market_id": market_id, "status": bson::to_bson(&OrderStatus::Submitted)?};
+        let mut fields = doc! {
+            "status": bson::to_bson(&OrderStatus::Expired)?,
+            "status_updated_at": bson::DateTime::from_chrono(block_timestamp),
+        };
+        if !notify {
+            self.0.update_many(submitted, doc! {"$set": fields}).await?;
+            return Ok(());
+        }
+        loop {
+            let ids: Vec<_> = self.0.find(submitted.clone()).limit(BATCH_SIZE).await?
+                .map_ok(|order| order.order_id).try_collect().await?;
+            if ids.is_empty() {
+                return Ok(());
             }
+            // Each updated order records its batch in the status write. A partial
+            // update can be resumed without guessing which orders actually expired.
+            fields.insert("expiry_notification_batch", uuid::Uuid::new_v4().to_string());
+            let mut filter = submitted.clone();
+            filter.insert("order_id", doc! {"$in": ids});
+            self.0.update_many(filter, doc! {"$set": fields.clone()}).await?;
         }
     }
 }

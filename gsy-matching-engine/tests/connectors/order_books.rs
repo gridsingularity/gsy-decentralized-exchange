@@ -61,6 +61,31 @@ async fn valid_listener_orders_remain_matchable() {
 }
 
 #[tokio::test]
+async fn discovery_does_not_clear_new_orders_for_a_round_before_placement() {
+    let schedule = ClearingSchedule {
+        clearings_per_market: 3,
+        final_clearing_lead_seconds: 0,
+    };
+    // Rounds at 120 and 150. The last discovery was at 118; the next is at 129.
+    for (first_placement, due_at_discovery) in [
+        (Some(119), true),
+        (Some(120), true),
+        (Some(128), false),
+        (None, false),
+    ] {
+        let mut bid = order(1, 10, 100, OrderEnum::Bid);
+        bid.updated_at = Some(epoch_to_datetime(129).unwrap().to_rfc3339());
+        let mut offer = order(2, 10, 100, OrderEnum::Offer);
+        offer.updated_at = first_placement.map(|s| epoch_to_datetime(s).unwrap().to_rfc3339());
+        let book = prepare_market_orders(vec![bid, offer]).await.unwrap();
+        let id = entity_id(10);
+        let cursor = new_market_cursors(&book, &HashMap::new(), 118, 129)[id.as_str()];
+        assert_eq!(schedule.is_clearing_due(90, 180, cursor, 129), due_at_discovery);
+        assert!(schedule.is_clearing_due(90, 180, cursor, 150));
+    }
+}
+
+#[tokio::test]
 async fn known_inactive_orders_are_ignored_before_conversion() {
     for status in [
         "filled",
@@ -145,7 +170,7 @@ async fn unidentified_market_aborts_the_cycle() {
 #[tokio::test]
 async fn matching_keeps_offchain_partners_without_id_service_requests() {
     let mut body = books();
-    body[4].preferred_trading_partner = Some("facility-a".into());
+    body[4].preferred_trading_partners = vec!["facility-a".into()];
     assert!(prepare_market_orders(body).await.is_ok());
 }
 

@@ -15,7 +15,7 @@ use mongodb::bson::{self, doc};
 use primitives::db_api_schema::{
     market::{MarketChainRecord, MarketSchema},
     orders::{
-        order_metadata_from_contract, ContractOrderMetadata, DbOrderSchema, OrderEnum, OrderStatus,
+        order_metadata_from_contract, DbOrderSchema, OrderEnum, OrderStatus,
     },
     trades::{ClearingResultSchema, ClearingStatus, DbTradeSchema, TradeParameters, TradeStatus},
 };
@@ -36,6 +36,53 @@ pub struct OffchainStorageEvmHandler {
 }
 
 impl OffchainStorageEvmHandler {
+    async fn expire_orders(&self, block_timestamp: u64) -> Result<()> {
+        let block_timestamp = epoch_to_datetime(block_timestamp)?;
+        let submitted = bson::to_bson(&OrderStatus::Submitted)?;
+        let market_ids = self
+            .db
+            .orders()
+            .distinct("market_id", doc! {"status": &submitted})
+            .await?;
+        if market_ids.is_empty() {
+            return Ok(());
+        }
+        let markets: Vec<MarketSchema> = self
+            .db
+            .markets()
+            .find(doc! {
+                "market_id": {"$in": market_ids},
+                "closing_time": {"$lte": bson::DateTime::from_chrono(block_timestamp)},
+            })
+            .await?
+            .try_collect()
+            .await?;
+        for market in markets {
+            // Do not let closure overtake an earlier deferred match/cancellation.
+            if self
+                .db
+                .collection::<PendingEvent>(COLLECTION)
+                .find_one(doc! {
+                    "$or": [{"market_ids": &market.market_id}, {"market_ids": {"$size": 0}}]
+                })
+                .await?
+                .is_some()
+            {
+                continue;
+            }
+            // The deadline is immutable and remains stable even if indexing is delayed.
+            self.db
+                .orders()
+                .expire_market_orders(
+                    &market.market_id,
+                    market.closing_time,
+                    self.event_publisher.is_some(),
+                )
+                .await?;
+        }
+        Ok(())
+    }
+
     async fn resolve_actor(&self, onchain_id: [u8; 16]) -> Result<String> {
         let hash = bytes16_to_hex(onchain_id);
         self.db
@@ -69,7 +116,14 @@ impl OffchainStorageEvmHandler {
                 blocked.extend(pending.dependencies);
                 continue;
             }
-            match pending.event.dispatch(self).await {
+            let projection = Self {
+                db: self.db.clone(),
+                event_publisher: self
+                    .event_publisher
+                    .as_ref()
+                    .map(|p| p.for_source(pending.id.clone())),
+            };
+            match pending.event.dispatch(&projection).await {
                 Ok(()) => {
                     collection.delete_one(doc! {"_id": &pending.id}).await?;
                 }
@@ -99,8 +153,39 @@ impl OffchainStorageEvmHandler {
                 orders.push(order);
             }
             if !orders.is_empty() {
-                publisher.publish_order_status_event(orders);
+                publisher.publish_order_status_event(orders).await?;
             }
+        }
+        Ok(())
+    }
+
+    async fn enqueue_expiries(&self) -> Result<()> {
+        let Some(publisher) = &self.event_publisher else {
+            return Ok(());
+        };
+        let orders = self.db.orders();
+        let batches = orders
+            .distinct("expiry_notification_batch", doc! {"expiry_notification_batch": {"$exists": true}})
+            .await?;
+        for batch in batches {
+            let id = batch.as_str().context("Invalid expiry notification batch")?;
+            let filter = doc! {"expiry_notification_batch": id};
+            let expired: Vec<_> = orders.find(filter.clone())
+                .sort(doc! {"order_id": 1}).await?.try_collect().await?;
+            anyhow::ensure!(
+                expired.iter().all(|order| order.status == OrderStatus::Expired),
+                "Unexpected status in pending expiry batch {id}"
+            );
+            publisher
+                .for_source(format!("expiry:{id}"))
+                .publish_order_status_event(expired)
+                .await?;
+            orders
+                .update_many(
+                    filter,
+                    doc! {"$unset": {"expiry_notification_batch": ""}},
+                )
+                .await?;
         }
         Ok(())
     }
@@ -108,6 +193,22 @@ impl OffchainStorageEvmHandler {
 
 #[async_trait]
 impl GsyEventHandler for OffchainStorageEvmHandler {
+    async fn set_projection_ready(&self, ready: bool) -> Result<()> {
+        let state = self
+            .db
+            .collection::<bson::Document>(crate::db::pending_events::LISTENER_STATE);
+        let key = doc! {"_id": "catching_up"};
+        if ready {
+            state.delete_one(key).await?;
+        } else {
+            state
+                .update_one(key, doc! {"$setOnInsert": {"_id": "catching_up"}})
+                .upsert(true)
+                .await?;
+        }
+        Ok(())
+    }
+
     async fn handle_event(&self, event: ChainEvent) -> Result<()> {
         let mut pending = PendingEvent::new(event)?;
         // Cancellation/verification logs carry no market. Recover their scope from
@@ -158,6 +259,9 @@ impl GsyEventHandler for OffchainStorageEvmHandler {
     }
 
     async fn finish_block(&self, stream_id: &str, block_timestamp: u64) -> Result<()> {
+        // A crash after the expiry write can leave a notification owed even
+        // when there are no Submitted orders left for this market.
+        self.enqueue_expiries().await?;
         self.replay_pending(stream_id).await?;
         self.handle_block(block_timestamp).await
     }
@@ -190,66 +294,15 @@ impl GsyEventHandler for OffchainStorageEvmHandler {
     }
 
     async fn handle_block(&self, block_timestamp: u64) -> Result<()> {
-        let block_timestamp = epoch_to_datetime(block_timestamp)?;
-        let submitted = bson::to_bson(&OrderStatus::Submitted)?;
-        let market_ids = self
-            .db
-            .orders()
-            .distinct("market_id", doc! {"status": &submitted})
-            .await?;
-        if market_ids.is_empty() {
-            return Ok(());
-        }
-        let markets: Vec<MarketSchema> = self
-            .db
-            .markets()
-            .find(doc! {
-                "market_id": {"$in": market_ids},
-                "closing_time": {"$lte": bson::DateTime::from_chrono(block_timestamp)},
-            })
-            .await?
-            .try_collect()
-            .await?;
-        for market in markets {
-            // Do not let closure overtake an earlier deferred match/cancellation.
-            if self
-                .db
-                .collection::<PendingEvent>(COLLECTION)
-                .find_one(doc! {
-                    "$or": [{"market_ids": &market.market_id}, {"market_ids": {"$size": 0}}]
-                })
-                .await?
-                .is_some()
-            {
-                continue;
-            }
-            let order_ids = self
-                .db
-                .orders()
-                .distinct(
-                    "order_id",
-                    doc! {
-                        "market_id": &market.market_id, "status": &submitted,
-                    },
-                )
-                .await?
-                .into_iter()
-                .filter_map(|id| id.as_str().map(str::to_owned))
-                .collect::<Vec<_>>();
-            // The deadline is immutable and remains stable even if indexing is delayed.
-            self.db
-                .orders()
-                .expire_market_orders(&market.market_id, market.closing_time)
-                .await?;
-            self.publish_order_statuses(&order_ids).await?;
-        }
-        Ok(())
+        self.expire_orders(block_timestamp).await?;
+        self.enqueue_expiries().await
     }
 
     async fn handle_order_placed(
         &self,
         event: OrderPlacedFilter,
         block_timestamp: u64,
+        position: (u64, u64),
     ) -> Result<()> {
         let block_timestamp = epoch_to_datetime(block_timestamp)?;
         info!(
@@ -269,18 +322,13 @@ impl GsyEventHandler for OffchainStorageEvmHandler {
         } else {
             OrderEnum::Offer
         };
-        let (mut requirements, attributes) = order_metadata_from_contract(ContractOrderMetadata {
-            energy_source_preference: event.energy_source_preference,
-            energy_type: event.energy_type,
-            preferred_trading_partner: event.preferred_trading_partner,
-            preferred_energy_rate: event.preferred_energy_rate,
-        });
-        if let Some(partner) = requirements
-            .as_mut()
-            .and_then(|value| value.trading_partner_id.as_mut())
-        {
-            *partner = self.resolve_actor(event.preferred_trading_partner).await?;
+        let mut partners = Vec::with_capacity(event.preferred_trading_partners.len());
+        for hash in event.preferred_trading_partners {
+            partners.push(self.resolve_actor(hash).await?);
         }
+        let (requirements, attributes) = order_metadata_from_contract(
+            event.energy_source_mask, event.energy_type, event.preferred_energy_rate, partners,
+        );
 
         let schema = DbOrderSchema {
             order_id: order_id_str.clone(),
@@ -299,7 +347,7 @@ impl GsyEventHandler for OffchainStorageEvmHandler {
 
         self.db
             .orders()
-            .record_placement(&schema)
+            .record_placement(&schema, position)
             .await
             .with_context(|| format!("Failed to insert order {} into DB", order_id_str))?;
 
@@ -381,13 +429,13 @@ impl GsyEventHandler for OffchainStorageEvmHandler {
             .await
             .with_context(|| format!("Failed to index trade {} into DB", trade_hash))?;
 
-        for (order_id, partial) in [
-            (&trade.bid_hash, trade.residual_bid_id.is_some()),
-            (&trade.offer_hash, trade.residual_offer_id.is_some()),
+        for (order_id, residual) in [
+            (&trade.bid_hash, trade.residual_bid_id.as_deref()),
+            (&trade.offer_hash, trade.residual_offer_id.as_deref()),
         ] {
             self.db
                 .orders()
-                .mark_filled(order_id, partial, block_timestamp)
+                .mark_filled(order_id, residual.is_some(), block_timestamp)
                 .await
                 .with_context(|| {
                     format!(
@@ -395,6 +443,9 @@ impl GsyEventHandler for OffchainStorageEvmHandler {
                         order_id, trade_hash
                     )
                 })?;
+            if let Some(residual) = residual {
+                self.db.orders().inherit_placement(order_id, residual).await?;
+            }
         }
 
         info!("Trade persisted and orders updated.");
@@ -404,7 +455,7 @@ impl GsyEventHandler for OffchainStorageEvmHandler {
             .await?;
         if let Some(publisher) = &self.event_publisher {
             publisher
-                .publish_stored_trades(&self.db, &[trade_hash])
+                .publish_stored_trades(&[trade_hash])
                 .await?;
         }
 
@@ -443,7 +494,7 @@ impl GsyEventHandler for OffchainStorageEvmHandler {
         info!("Indexed penalty for trade {}", trade_id);
         if let Some(publisher) = &self.event_publisher {
             publisher
-                .publish_stored_trades(&self.db, &[trade_id])
+                .publish_stored_trades(&[trade_id])
                 .await?;
         }
         Ok(())
@@ -512,7 +563,7 @@ impl GsyEventHandler for OffchainStorageEvmHandler {
         if trade.status != TradeStatus::Penalized {
             if let Some(publisher) = &self.event_publisher {
                 publisher
-                    .publish_stored_trades(&self.db, &[trade_id])
+                    .publish_stored_trades(&[trade_id])
                     .await?;
             }
         }
@@ -549,7 +600,9 @@ impl GsyEventHandler for OffchainStorageEvmHandler {
             let created_at = market.created_at;
             let market = EwdsMarketDto::try_from(market)
                 .context("Failed to convert the market for its market.event")?;
-            publisher.publish_market_event(vec![market], created_at);
+            publisher
+                .publish_market_event(vec![market], created_at)
+                .await?;
         }
 
         Ok(())
@@ -602,7 +655,9 @@ impl GsyEventHandler for OffchainStorageEvmHandler {
         info!("Market clearing result saved.");
 
         if let Some(publisher) = &self.event_publisher {
-            publisher.publish_clearing_result_event(vec![clearing_result]);
+            publisher
+                .publish_clearing_result_event(vec![clearing_result])
+                .await?;
         }
         Ok(())
     }

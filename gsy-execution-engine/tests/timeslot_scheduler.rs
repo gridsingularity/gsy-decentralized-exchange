@@ -13,6 +13,19 @@ fn time_for_target(timeslot: u64) -> DateTime<Utc> {
 }
 
 #[test]
+fn restart_discovers_overdue_slots_and_rotates_past_a_failed_slot() {
+    let slots = [4500, 900, 2700, 900];
+    let next = |previous| TimeslotScheduler::next_overdue_slot(&slots, 2700, previous);
+    assert_eq!(next(None), Some(900));
+    assert_eq!(next(Some(900)), Some(2700));
+    assert_eq!(next(Some(2700)), Some(900));
+    assert_eq!(
+        TimeslotScheduler::next_overdue_slot(&slots, 899, None),
+        None
+    );
+}
+
+#[test]
 fn uses_only_current_target_when_retention_is_disabled() {
     let current_timeslot = initial_timeslot();
     let mut scheduler = TimeslotScheduler::new(0);

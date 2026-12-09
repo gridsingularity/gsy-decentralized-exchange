@@ -6,7 +6,7 @@ use primitives::ewds::dto::{order_status_to_ewds, order_type_to_ewds, EwdsOrderD
 use primitives::utils::{bytes16_to_uuid_string, epoch_to_rfc3339};
 use std::collections::HashMap;
 
-fn make_order(order_id: &str, market_id: &str, order_type: OrderEnum) -> EwdsOrderDto {
+pub(super) fn make_order(order_id: &str, market_id: &str, order_type: OrderEnum) -> EwdsOrderDto {
     EwdsOrderDto {
         order_id: order_id.to_string(),
         market_id: market_id.to_string(),
@@ -15,13 +15,13 @@ fn make_order(order_id: &str, market_id: &str, order_type: OrderEnum) -> EwdsOrd
         time_slot: "2026-01-01T00:00:00Z".to_string(),
         quantity: 100.0,
         price_limit: 10.0,
-        energy_source_preference: None,
+        energy_source_preferences: vec![],
         energy_type: None,
         created_by: "0x00000000000000000000000000000abc".to_string(),
         creation_time: "2026-01-01T00:00:01Z".to_string(),
         updated_at: None,
         reject_reason: None,
-        preferred_trading_partner: None,
+        preferred_trading_partners: vec![],
         preferred_energy_rate: None,
     }
 }
@@ -42,7 +42,7 @@ async fn imports_normalize_ids_and_reject_conflicts_before_writing() {
             OrderEnum::Bid,
         );
         order.created_by = creator.simple().to_string().to_uppercase();
-        order.preferred_trading_partner = Some(partner.to_uppercase());
+        order.preferred_trading_partners = vec![partner.to_uppercase()];
         assert_eq!(
             client
                 .post(&url)
@@ -63,6 +63,8 @@ async fn imports_normalize_ids_and_reject_conflicts_before_writing() {
             .unwrap();
         assert_eq!(stored.order_id, bytes16_to_uuid_string(*id.as_bytes()));
         assert_eq!(stored.market_id, bytes16_to_uuid_string(*market.as_bytes()));
+        let query = || client.get(format!("{}/orders?chain_only=true", app.address));
+        assert!(query().send().await.unwrap().error_for_status().unwrap().json::<Vec<EwdsOrderDto>>().await.unwrap().is_empty());
         assert_eq!(
             stored.created_by,
             creator.simple().to_string().to_uppercase()
@@ -73,9 +75,8 @@ async fn imports_normalize_ids_and_reject_conflicts_before_writing() {
                 .requirements
                 .as_ref()
                 .unwrap()
-                .trading_partner_id
-                .as_deref(),
-            Some(partner.to_uppercase().as_str())
+                .trading_partner_ids,
+            [partner.to_uppercase()]
         );
         let returned: Vec<EwdsOrderDto> = client
             .get(format!("{}/orders", app.address))
@@ -121,8 +122,12 @@ async fn imports_normalize_ids_and_reject_conflicts_before_writing() {
         );
         assert_eq!(
             app.db_wrapper.orders().get_all_orders().await.unwrap(),
-            vec![stored]
+            vec![stored.clone()]
         );
+        app.db_wrapper.orders().record_placement(&stored, (1, 0)).await.unwrap();
+        let placed: Vec<EwdsOrderDto> = query().send().await.unwrap().error_for_status().unwrap().json().await.unwrap();
+        assert_eq!(placed.len(), 1);
+        assert_eq!(placed[0].order_id, stored.order_id);
         stop_app(app).await;
     }
 }
@@ -157,7 +162,7 @@ async fn malformed_import_identifiers_reject_the_entire_batch() {
         ] {
             let mut invalid = valid.clone();
             invalid["orderId"] = serde_json::json!(bytes16_to_uuid_string(crate::helpers::entity_bytes(3)));
-            invalid[field] = serde_json::json!(value);
+            invalid[field] = if field == "preferredTradingPartner" { serde_json::json!([value]) } else { serde_json::json!(value) };
             assert_eq!(
                 client
                     .post(format!("{}/{route}", app.address))

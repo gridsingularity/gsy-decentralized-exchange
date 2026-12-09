@@ -1,15 +1,12 @@
 use crate::db::DbRef;
 use crate::routes::parse_time_range;
 use actix_web::{web::Json, web::Query, HttpResponse, Responder};
-use anyhow::{Context, Error, Result};
-use chrono::{DateTime, Utc};
+use anyhow::{Context, Result};
 use mongodb::bson::doc;
 use mongodb::error::{ErrorKind, WriteFailure};
 use primitives::db_api_schema::orders::{DbOrderSchema, FlexibilityOrderSchema};
 use primitives::ewds::dto::EwdsOrderDto;
-use primitives::utils::{
-    normalize_uuid, validate_offchain_actor_id,
-};
+use primitives::utils::{normalize_uuid, validate_offchain_actor_id};
 use serde::Deserialize;
 use std::collections::HashSet;
 
@@ -17,12 +14,8 @@ fn normalize_imported_order(mut order: DbOrderSchema) -> Result<DbOrderSchema> {
     order.order_id = normalize_uuid(&order.order_id).context("Invalid orderId")?;
     order.market_id = normalize_uuid(&order.market_id)?;
     order.created_by = validate_offchain_actor_id(&order.created_by).context("Invalid createdBy")?;
-    if let Some(partner) = order
-        .requirements
-        .as_mut()
-        .and_then(|requirements| requirements.trading_partner_id.as_mut())
-    {
-        *partner = validate_offchain_actor_id(partner).context("Invalid preferredTradingPartner")?;
+    if let Some(req) = &order.requirements {
+        req.validate()?;
     }
     Ok(order)
 }
@@ -77,28 +70,13 @@ pub async fn post_normalized_orders(orders: Json<Vec<EwdsOrderDto>>, db: DbRef) 
 #[derive(Deserialize)]
 pub struct OrdersParameters {
     #[serde(default)]
+    chain_only: bool,
+    #[serde(default)]
     market_id: Option<String>,
     #[serde(default)]
     start_time: Option<String>,
     #[serde(default)]
     end_time: Option<String>,
-}
-
-async fn filter_orders_from_db(
-    db: DbRef,
-    market_id: Option<String>,
-    start_time: Option<DateTime<Utc>>,
-    end_time: Option<DateTime<Utc>>,
-) -> Result<Vec<EwdsOrderDto>, Error> {
-    let orders = if market_id.is_none() && start_time.is_none() && end_time.is_none() {
-        db.get_ref().orders().get_all_orders().await?
-    } else {
-        db.get_ref()
-            .orders()
-            .filter_orders(market_id, start_time, end_time)
-            .await?
-    };
-    Ok(orders.into_iter().map(EwdsOrderDto::from).collect())
 }
 
 pub async fn get_orders(db: DbRef, orders_parameters: Query<OrdersParameters>) -> impl Responder {
@@ -119,7 +97,7 @@ pub async fn get_orders(db: DbRef, orders_parameters: Query<OrdersParameters>) -
         Ok(id) => id,
         Err(error) => return HttpResponse::BadRequest().body(error.to_string()),
     };
-    match filter_orders_from_db(db, market_id, start_time, end_time).await {
+    match db.orders().query_orders(market_id, start_time, end_time, orders_parameters.chain_only).await {
         Ok(orders) => HttpResponse::Ok().json(
             orders
                 .into_iter()

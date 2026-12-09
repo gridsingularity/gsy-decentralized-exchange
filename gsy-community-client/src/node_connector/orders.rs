@@ -31,7 +31,7 @@ pub type EvmOrderParamsTuple = (
     u8,
     u8,
     bool,
-    [u8; 16],
+    Vec<[u8; 16]>,
     u64,
 );
 
@@ -123,10 +123,10 @@ abigen!(
                         {"name": "creationTime", "type": "uint64"},
                         {"name": "energy", "type": "uint64"},
                         {"name": "energyRate", "type": "uint64"},
-                        {"name": "energySourcePreference", "type": "uint8"},
+                        {"name": "energySourceMask", "type": "uint8"},
                         {"name": "energyType", "type": "uint8"},
                         {"name": "isBid", "type": "bool"},
-                        {"name": "preferredTradingPartner", "type": "bytes16"},
+                        {"name": "preferredTradingPartners", "type": "bytes16[]"},
                         {"name": "preferredEnergyRate", "type": "uint64"}
                     ]
                 }
@@ -179,10 +179,10 @@ fn build_order_param(
         now,
         (forecast.energy_kwh.abs() * NODE_FLOAT_SCALING_FACTOR) as u64,
         (forecast.energy_kwh.abs() * rate_multiplier * NODE_FLOAT_SCALING_FACTOR) as u64,
-        metadata.energy_source_preference,
+        metadata.energy_source_mask,
         metadata.energy_type,
         is_bid,
-        metadata.preferred_trading_partner,
+        metadata.preferred_trading_partners,
         metadata.preferred_energy_rate,
     ))
 }
@@ -264,11 +264,11 @@ pub async fn create_input_orders(
                 price_limit: forecast.energy_kwh.abs() * if is_bid { BID_RATE } else { OFFER_RATE },
                 created_by: owner_id,
                 creation_time: epoch_to_rfc3339(now),
-                energy_source_preference: None,
+                energy_source_preferences: vec![],
                 energy_type: None,
                 updated_at: None,
                 reject_reason: None,
-                preferred_trading_partner: None,
+                preferred_trading_partners: vec![],
                 preferred_energy_rate: None,
             };
             publish_rejection(&ewds, submission, reason).await;

@@ -9,8 +9,8 @@ const PREFERRED_PARTNER: &str = "0x00112233445566778899aabbccddeeff";
 #[test]
 fn converts_complete_order_metadata_to_and_from_contract_values() {
     let requirements = DbRequirements {
-        trading_partner_id: Some(PREFERRED_PARTNER.to_string()),
-        energy_type: Some(EnergyType::Green),
+        trading_partner_ids: vec![PREFERRED_PARTNER.to_string()],
+        energy_sources: vec![EnergyType::Green, EnergyType::Hydro],
         preferred_energy_rate: Some(12.3456),
     };
     let attributes = DbAttributes {
@@ -19,11 +19,11 @@ fn converts_complete_order_metadata_to_and_from_contract_values() {
 
     let encoded = order_metadata_to_contract(Some(&requirements), Some(&attributes)).unwrap();
 
-    assert_eq!(encoded.energy_source_preference, 1);
+    assert_eq!(encoded.energy_source_mask, 1 | 4);
     assert_eq!(encoded.energy_type, 2);
     assert_eq!(
-        encoded.preferred_trading_partner,
-        hex_to_bytes16(PREFERRED_PARTNER).expect("Invalid on-chain actor ID")
+        encoded.preferred_trading_partners,
+        [hex_to_bytes16(PREFERRED_PARTNER).unwrap()]
     );
     assert_eq!(
         encoded.preferred_energy_rate,
@@ -31,7 +31,12 @@ fn converts_complete_order_metadata_to_and_from_contract_values() {
     );
 
     assert_eq!(
-        order_metadata_from_contract(encoded),
+        order_metadata_from_contract(
+            encoded.energy_source_mask,
+            encoded.energy_type,
+            encoded.preferred_energy_rate,
+            vec![PREFERRED_PARTNER.into()]
+        ),
         (Some(requirements), Some(attributes))
     );
 }
@@ -45,8 +50,8 @@ fn rejects_unresolved_or_invalid_partner_ids() {
         "0x00000000000000000000000000000000",
     ] {
         let requirements = DbRequirements {
-            trading_partner_id: Some(id.to_string()),
-            energy_type: None,
+            trading_partner_ids: vec![id.to_string()],
+            energy_sources: vec![],
             preferred_energy_rate: None,
         };
         assert!(order_metadata_to_contract(Some(&requirements), None).is_err());
@@ -60,11 +65,11 @@ fn converts_absent_order_metadata_to_and_from_zero_values() {
     assert_eq!(
         encoded,
         ContractOrderMetadata {
-            energy_source_preference: 0,
+            energy_source_mask: 0,
             energy_type: 0,
-            preferred_trading_partner: [0; 16],
+            preferred_trading_partners: vec![],
             preferred_energy_rate: 0,
         }
     );
-    assert_eq!(order_metadata_from_contract(encoded), (None, None));
+    assert_eq!(order_metadata_from_contract(0, 0, 0, vec![]), (None, None));
 }

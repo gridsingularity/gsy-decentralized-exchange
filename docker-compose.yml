@@ -27,6 +27,8 @@ x-gsy-ewds-env: &gsy-ewds-env
   EWDS_FACILITIES_REQUEST_TOPIC: ${EWDS_FACILITIES_REQUEST_TOPIC:-facilitiesQuery}
   EWDS_FACILITIES_RESPONSE_TOPIC: ${EWDS_FACILITIES_RESPONSE_TOPIC:-facilitiesQueryResponse}
   EWDS_FACILITIES_VALIDATION_REQUEST_TOPIC: ${EWDS_FACILITIES_VALIDATION_REQUEST_TOPIC:-facilitiesValidate}
+  EWDS_RECOVERY_REQUEST_TOPIC: ${EWDS_RECOVERY_REQUEST_TOPIC:-recoverySync}
+  EWDS_RECOVERY_RESPONSE_TOPIC: ${EWDS_RECOVERY_RESPONSE_TOPIC:-recoverySyncResponse}
   EWDS_FACILITIES_VALIDATION_RESPONSE_TOPIC: ${EWDS_FACILITIES_VALIDATION_RESPONSE_TOPIC:-facilitiesValidateResponse}
   EWDS_GUARANTEES_OF_ORIGIN_REQUEST_TOPIC: ${EWDS_GUARANTEES_OF_ORIGIN_REQUEST_TOPIC:-guaranteesOfOriginQuery}
   EWDS_GUARANTEES_OF_ORIGIN_RESPONSE_TOPIC: ${EWDS_GUARANTEES_OF_ORIGIN_RESPONSE_TOPIC:-guaranteesOfOriginQueryResponse}
@@ -48,6 +50,7 @@ x-gsy-ewds-env: &gsy-ewds-env
 services:
 
   gsy-offchain-storage:
+    restart: on-failure
     container_name: gsy-offchain-storage
     build:
       context: .
@@ -63,6 +66,7 @@ services:
       ACTOR_ID_HASH_KEY: ${ACTOR_ID_HASH_KEY:-}
       APPLICATION_PORT: "8080"
       DATABASE_NAME: offchain_storage
+      RECOVERY_SERVICE_KEYS: ${RECOVERY_SERVICE_KEYS:-}
       DATABASE_HOST: mongodb
       DATABASE_URL_SCHEME: mongodb
       DATABASE_USERNAME: gsy
@@ -85,6 +89,7 @@ services:
       # GOO_PROPERTY_MEASURED: ${GOO_PROPERTY_MEASURED:-measurement#active_energy}
 
   gsy-matching-engine:
+    restart: on-failure
     container_name: gsy-matching-engine
     build:
       context: .
@@ -107,8 +112,11 @@ services:
       PAY_AS_CLEAR_CLEARINGS_PER_MARKET: ${PAY_AS_CLEAR_CLEARINGS_PER_MARKET:-1}
       PAY_AS_CLEAR_FINAL_CLEARING_LEAD_SECONDS: ${PAY_AS_CLEAR_FINAL_CLEARING_LEAD_SECONDS:-}
       EWDS_MATCHING_ENGINE_CLIENT_ID: ${EWDS_MATCHING_ENGINE_CLIENT_ID:-gsymatchingengine}
+      RECOVERY_SERVICE_ID: ${MATCHING_ENGINE_RECOVERY_ID:-matcher}
+      RECOVERY_SERVICE_KEY: ${MATCHING_ENGINE_RECOVERY_KEY:-}
 
   gsy-community-client:
+    restart: on-failure
     container_name: gsy-community-client
     build:
       context: .
@@ -126,9 +134,12 @@ services:
       COMMUNITY_CLIENT_PRIVATE_KEY: ${COMMUNITY_CLIENT_PRIVATE_KEY:-0xac0974bec39a17e36ba4a6b4d238ff944bacb478cbed5efcae784d7bf4f2ff80}
       EWDS_ENABLE_HANDLER: "${EWDS_ENABLE_HANDLER:-false}"
       EWDS_COMMUNITY_CLIENT_ID: ${EWDS_COMMUNITY_CLIENT_ID:-gsycommunityclient}
+      RECOVERY_SERVICE_ID: ${COMMUNITY_CLIENT_RECOVERY_ID:-community-client}
+      RECOVERY_SERVICE_KEY: ${COMMUNITY_CLIENT_RECOVERY_KEY:-}
       MATCHING_ALGORITHM: ${MATCHING_ALGORITHM:-pay_as_bid}
 
   gsy-market-orchestrator:
+    restart: on-failure
     container_name: gsy-market-orchestrator
     build:
       context: .
@@ -150,6 +161,7 @@ services:
       EWDS_MARKET_ORCHESTRATOR_CLIENT_ID: ${EWDS_MARKET_ORCHESTRATOR_CLIENT_ID:-gsymarketorchestrator}
 
   gsy-execution-engine:
+    restart: on-failure
     container_name: gsy-execution-engine
     build:
       context: .

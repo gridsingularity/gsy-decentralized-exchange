@@ -17,7 +17,7 @@ schemas under `schemas/v1.0.0/market`:
 
 - `int.market.schema.v1.json`
 - `int.market-time-series.schema.v1.json`
-- `int.order.schema.v1.json`
+- `int.order.schema.v2.json`
 - `int.trade.schema.v1.json`
 - `int.clearing-result.schema.v1.json`
 
@@ -43,7 +43,7 @@ to GSY on the events channels, one per topic:
 - `int.facility.event.v1.json` (`int.facility.schema.v1.json`)
 - `int.site.event.v1.json` (`int.site.schema.v1.json`)
 - `int.community.event.v1.json` (`int.community.schema.v1.json`)
-- `int.order.event.v1.json` (`int.order.schema.v1.json`), consumed
+- `int.order.event.v2.json` (`int.order.schema.v2.json`), consumed
   by the community client for `order.event` submissions. The same schema and
   topic also accept `orderStatus.event` notifications for FOS, which the
   community client ignores. Off-chain storage publishes confirmed lifecycle
@@ -54,7 +54,7 @@ to GSY on the events channels, one per topic:
 
 The off-chain storage publishes these event envelopes on the events channels:
 
-- `int.order.event.v1.json` (`int.order.schema.v1.json`), with `orderStatus.event`
+- `int.order.event.v2.json` (`int.order.schema.v2.json`), with `orderStatus.event`
 - `int.trade.event.v1.json` (`int.trade.schema.v1.json`)
 - `int.clearing-result.event.v1.json` (`int.clearing-result.schema.v1.json`)
 - `int.market.event.v1.json` (`int.market.schema.v1.json`)
@@ -76,5 +76,5 @@ Notes:
   The off-chain storage sets `valid_from` to the time it received the entry. A
   sender sets `valid_until` to delete an entry from that time on. Sites are
   identified by `site_id`, which a facility's `site_id` refers to.
-- These schemas are versioned as `v1` and should be registered as EWDS topic
+- Register the version named in each filename (v2 for order payloads) as EWDS topic
   schemas when the corresponding topics are managed with `topiccreator`.

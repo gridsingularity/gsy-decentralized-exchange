@@ -10,10 +10,12 @@ use primitives::db_api_schema::orders::{
 use primitives::ewds::dto::{EwdsEventEnvelope, EwdsOrderDto, FacilityMarketValidationRequest};
 use primitives::ewds::{env_var, invalid_event, parse_batch, EwdsClient, EwdsEventType};
 use primitives::offchain_storage::OffchainStorageClient;
+use primitives::recovery::{transaction::SignedTransaction, Journal};
 use primitives::utils::{
     datetime_to_epoch, derive_onchain_id, epoch_to_rfc3339, hex_to_bytes16, normalize_uuid,
     uuid_v4_to_bytes16, validate_offchain_actor_id, NODE_FLOAT_SCALING_FACTOR,
 };
+use serde::{Deserialize, Serialize};
 use serde_json::Value;
 use std::collections::HashMap;
 use std::str::FromStr;
@@ -63,15 +65,26 @@ pub async fn start_order_event_subscriber() -> Result<()> {
         order_registry,
         ewds_client,
     )?;
+    let signer = handler.order_registry.contract.client();
+    let journal = Journal::new(
+        OffchainStorageClient::from_env(CONSUMER_CLIENT_ID_ENV, CONSUMER_CLIENT_ID_DEFAULT),
+        format!(
+            "orders:{}:{:x}:{:x}",
+            signer.signer().chain_id(),
+            handler.order_registry.contract.address(),
+            signer.address()
+        ),
+    )?;
+    handler.drain(&journal).await?;
 
     info!(
         "Starting EWDS order event subscriber (order_registry={})",
         order_registry_address
     );
     tokio::select! {
-        _ = handler.ewds_client.run_event_subscriber(&[EwdsEventType::Order], |envelope| {
-            handler.handle(envelope)
-        }) => Ok(()),
+        _ = handler.ewds_client.run_event_subscriber(&[EwdsEventType::Order], |envelope| async {
+            handler.accept_durably(&journal, envelope).await
+        }) => Err(anyhow!("EWDS order subscriber stopped")),
         error = watch_node(&handler.order_registry) => Err(error),
     }
 }
@@ -98,6 +111,7 @@ async fn watch_node(order_registry: &OrderRegistryClient) -> Error {
 /// What happened to one order of an event.
 enum Placement {
     Confirmed(TxHash),
+    RejectionRecorded,
     AlreadyPlaced,
     Failed(PlaceOrderError),
 }
@@ -106,6 +120,35 @@ pub struct OrderEventHandler {
     offchain_storage_client: OffchainStorageClient,
     order_registry: OrderRegistryClient,
     ewds_client: EwdsClient,
+}
+
+#[derive(Serialize, Deserialize)]
+struct OrderWork {
+    envelope: EwdsEventEnvelope<Value>,
+    rejections: Vec<EwdsEventEnvelope<Vec<EwdsOrderDto>>>,
+    delivered: usize,
+    pending: Option<(EwdsOrderDto, SignedTransaction)>,
+}
+
+struct ActiveWork<'a> {
+    journal: &'a Journal,
+    revision: i64,
+    work: OrderWork,
+    dirty: bool,
+}
+
+impl ActiveWork<'_> {
+    async fn save(&mut self, event: EwdsEventEnvelope<Vec<EwdsOrderDto>>) -> Result<()> {
+        self.work.rejections.push(event);
+        self.persist().await
+    }
+
+    async fn persist(&mut self) -> Result<()> {
+        self.dirty = true;
+        self.revision = self.journal.write(self.revision, Some(&self.work)).await?;
+        self.dirty = false;
+        Ok(())
+    }
 }
 
 impl OrderEventHandler {
@@ -131,6 +174,91 @@ impl OrderEventHandler {
     /// Infrastructure failures remain retryable, with confirmed orders skipped on retry.
     /// A sent order succeeds only after its receipt confirms successful execution.
     pub async fn handle(&self, envelope: EwdsEventEnvelope<Value>) -> Result<()> {
+        self.process(envelope, None).await
+    }
+
+    async fn accept_durably(
+        &self,
+        journal: &Journal,
+        envelope: EwdsEventEnvelope<Value>,
+    ) -> Result<()> {
+        let mut delay = Duration::from_secs(1);
+        loop {
+            let result: Result<()> = async {
+                let revision = self.drain(journal).await?;
+                let done = journal.child(&envelope.event_id);
+                if done.read::<()>().await?.0 == 0 {
+                    journal
+                        .write(
+                            revision,
+                            Some(&OrderWork {
+                                envelope: envelope.clone(),
+                                rejections: vec![],
+                                delivered: 0,
+                                pending: None,
+                            }),
+                        )
+                        .await?;
+                    self.drain(journal).await?;
+                }
+                Ok(())
+            }
+            .await;
+            match result {
+                Ok(()) => return Ok(()),
+                Err(e) => {
+                    warn!(event_id = %envelope.event_id, "Retrying order recovery: {e:#}");
+                    sleep(delay).await;
+                    delay = (delay * 2).min(Duration::from_secs(60));
+                }
+            }
+        }
+    }
+
+    async fn drain(&self, journal: &Journal) -> Result<i64> {
+        let (revision, work) = journal.read::<OrderWork>().await?;
+        let Some(work) = work else { return Ok(revision) };
+        let done = journal.child(&work.envelope.event_id);
+        let mut active = ActiveWork {
+            revision,
+            work,
+            journal,
+            dirty: false,
+        };
+        if done.read::<()>().await?.0 == 0 {
+            let envelope = active.work.envelope.clone();
+            self.resume_placement(&mut active).await?;
+            let result = self.process(envelope, Some(&mut active)).await;
+            // A save with an unknown outcome must be re-read, not published from memory.
+            if active.dirty {
+                result?;
+                bail!("Order journal was not saved");
+            }
+            while let Some(rejection) = active.work.rejections.get(active.work.delivered) {
+                timeout(
+                    Duration::from_millis(EWDS_TIMEOUT_MS),
+                    self.ewds_client.publish_event_to_all(rejection),
+                )
+                .await??;
+                active.work.delivered += 1;
+                active.persist().await?;
+            }
+            if let Err(e) = result {
+                if !primitives::ewds::is_invalid_event(&e) {
+                    return Err(e);
+                }
+                warn!("Dropping malformed persisted order event: {e:#}");
+            }
+            done.write::<()>(0, None).await?;
+        }
+        journal.write::<()>(active.revision, None).await
+    }
+
+    async fn process(
+        &self,
+        envelope: EwdsEventEnvelope<Value>,
+        mut active: Option<&mut ActiveWork<'_>>,
+    ) -> Result<()> {
         let event_id = envelope.event_id;
         let orders = parse_batch(envelope.data, |submission: EwdsOrderDto| {
             let order = DbOrderSchema::try_from(submission.clone()).and_then(validate_order)?;
@@ -142,6 +270,9 @@ impl OrderEventHandler {
         let mut unsent = 0;
         let mut pending = Vec::with_capacity(total);
         for (index, (submission, order)) in orders.into_iter().enumerate() {
+            if active.as_ref().is_some_and(|a| a.work.rejections.iter().any(|e| e.data[0].order_id == submission.order_id)) {
+                continue;
+            }
             // Check before validation: topology changes must not reject an already placed order.
             let order_id = uuid_v4_to_bytes16(&order.order_id).context("Invalid orderId")?;
             let already_placed = match self.order_registry.is_placed(order_id).await {
@@ -198,10 +329,8 @@ impl OrderEventHandler {
             }
             let order_id = order.order_id.clone();
             order.created_by = derive_onchain_id(&order.created_by);
-            if let Some(partner) = order
-                .requirements
-                .as_mut()
-                .and_then(|r| r.trading_partner_id.as_mut())
+            for partner in order
+                .requirements.iter_mut().flat_map(|r| &mut r.trading_partner_ids)
             {
                 *partner = derive_onchain_id(partner);
             }
@@ -227,7 +356,7 @@ impl OrderEventHandler {
                                 "Order {} of EWDS event {} rejected: {}",
                                 submission.order_id, event_id, reason
                             );
-                            publish_rejection(&self.ewds_client, submission, reason).await;
+                            reject(&self.ewds_client, active.as_deref_mut(), submission, reason).await?;
                         }
                         Err(error) => {
                             warn!(
@@ -241,7 +370,12 @@ impl OrderEventHandler {
                 }
             };
             let order_id = &submission.order_id;
-            match self.place(order).await {
+            let placement = match active.as_deref_mut() {
+                Some(active) => self.place_durably(active, &submission, order).await?,
+                None => self.place(order).await,
+            };
+            match placement {
+                Placement::RejectionRecorded => {}
                 Placement::Confirmed(tx_hash) => {
                     sent += 1;
                     info!(
@@ -264,7 +398,7 @@ impl OrderEventHandler {
                     match error {
                         PlaceOrderError::Transport(_) => unsent += 1,
                         PlaceOrderError::Rejected(reason) => {
-                            publish_rejection(&self.ewds_client, submission, reason).await;
+                            reject(&self.ewds_client, active.as_deref_mut(), submission, reason).await?;
                         }
                     }
                 }
@@ -283,6 +417,71 @@ impl OrderEventHandler {
             );
         }
         Ok(())
+    }
+
+    async fn resume_placement(&self, active: &mut ActiveWork<'_>) -> Result<Option<Placement>> {
+        let (submission, receipt) = loop {
+            let Some((submission, signed)) = &mut active.work.pending else { return Ok(None) };
+            match signed
+                .reconcile(&self.order_registry.contract.client())
+                .await?
+            {
+                primitives::recovery::transaction::Progress::Mined(receipt) => {
+                    break (submission, receipt)
+                }
+                primitives::recovery::transaction::Progress::Displaced(replacement) => {
+                    *signed = replacement;
+                    active.persist().await?;
+                }
+            }
+        };
+        let placement = match receipt.status.map(|s| s.as_u64()) {
+            Some(1) => Placement::Confirmed(receipt.transaction_hash),
+            Some(0) => {
+                let id = uuid_v4_to_bytes16(&submission.order_id)?;
+                if !self.order_registry.is_placed(id).await? {
+                    active.work.rejections.push(rejection_event(
+                        submission.clone(),
+                        format!("placeOrder tx {:?} reverted", receipt.transaction_hash),
+                    ));
+                    Placement::RejectionRecorded
+                } else {
+                    Placement::AlreadyPlaced
+                }
+            }
+            _ => bail!("Unknown receipt status for {:?}", receipt.transaction_hash),
+        };
+        active.work.pending = None;
+        active.persist().await?;
+        Ok(Some(placement))
+    }
+
+    async fn place_durably(
+        &self,
+        active: &mut ActiveWork<'_>,
+        submission: &EwdsOrderDto,
+        params: EvmOrderParamsTuple,
+    ) -> Result<Placement> {
+        let call = self.order_registry.contract.place_order(params);
+        let gas = match call.estimate_gas().await {
+            Ok(gas) => gas,
+            Err(error) => {
+                return Ok(match classify_contract_error(error) {
+                    PlaceOrderError::Rejected(reason) if reason == ORDER_ALREADY_EXISTS => {
+                        Placement::AlreadyPlaced
+                    }
+                    error => Placement::Failed(error),
+                })
+            }
+        };
+        let signed =
+            SignedTransaction::prepare(&self.order_registry.contract.client(), call.gas(gas).tx)
+                .await?;
+        active.work.pending = Some((submission.clone(), signed));
+        active.persist().await?;
+        self.resume_placement(active)
+            .await?
+            .context("Missing journaled order")
     }
 
     /// Resolves pending orders to their owners' facilities and separates rejection candidates.
@@ -314,10 +513,7 @@ impl OrderEventHandler {
             .filter_map(|(index, submission, order)| {
                 match owner_facilities.get(&order.created_by) {
                     Some(facility_id) => {
-                        if let Some(partner) = order
-                            .requirements
-                            .as_ref()
-                            .and_then(|r| r.trading_partner_id.as_ref())
+                        for partner in order.requirements.iter().flat_map(|r| &r.trading_partner_ids)
                         {
                             if !owner_facilities.contains_key(partner) {
                                 let reason = format!(
@@ -351,7 +547,7 @@ impl OrderEventHandler {
         loop {
             let result = match self.order_registry.is_placed(params.0).await {
                 Ok(true) => return Placement::AlreadyPlaced,
-                Ok(false) => self.order_registry.place_order(params).await,
+                Ok(false) => self.order_registry.place_order(params.clone()).await,
                 Err(error) => Err(error),
             };
             match result {
@@ -378,21 +574,20 @@ impl OrderEventHandler {
 
 /// Report the original owner IDs, not the ID-resolved contract parameters. No DB order
 /// is created. Gateway failures must not turn a definite rejection into a placement retry.
-pub(crate) async fn publish_rejection(
+pub(crate) async fn publish_rejection(ewds: &EwdsClient, submission: EwdsOrderDto, reason: String) {
+    let _ = reject(ewds, None, submission, reason).await;
+}
+
+async fn reject(
     ewds_client: &EwdsClient,
-    mut submission: EwdsOrderDto,
+    active: Option<&mut ActiveWork<'_>>,
+    submission: EwdsOrderDto,
     reason: String,
-) {
-    let occurred_at = epoch_to_rfc3339(get_current_timestamp_in_secs());
-    submission.order_status = "rejected".to_string();
-    submission.updated_at = Some(occurred_at.clone());
-    submission.reject_reason = Some(reason);
-    let event = EwdsEventEnvelope {
-        event_id: Uuid::new_v4().to_string(),
-        event_type: EwdsEventType::OrderStatus,
-        occurred_at,
-        data: vec![submission],
-    };
+) -> Result<()> {
+    let event = rejection_event(submission, reason);
+    if let Some(active) = active {
+        return active.save(event).await;
+    }
     let result = timeout(
         Duration::from_millis(EWDS_TIMEOUT_MS),
         ewds_client.publish_event(&event),
@@ -406,9 +601,26 @@ pub(crate) async fn publish_rejection(
             event.data[0].order_id, event.event_id, error
         );
     }
+    Ok(())
 }
 
 const WS_RECONNECTS: usize = 5;
+
+fn rejection_event(
+    mut submission: EwdsOrderDto,
+    reason: String,
+) -> EwdsEventEnvelope<Vec<EwdsOrderDto>> {
+    let occurred_at = epoch_to_rfc3339(get_current_timestamp_in_secs());
+    submission.order_status = "rejected".into();
+    submission.updated_at = Some(occurred_at.clone());
+    submission.reject_reason = Some(reason);
+    EwdsEventEnvelope {
+        event_id: Uuid::new_v4().to_string(),
+        event_type: EwdsEventType::OrderStatus,
+        occurred_at,
+        data: vec![submission],
+    }
+}
 
 type OrderRegistrySigner = SignerMiddleware<Provider<Ws>, LocalWallet>;
 
@@ -421,6 +633,7 @@ pub enum PlaceOrderError {
     /// evidence of rejection; retries check whether the order was already placed first.
     Transport(Error),
 }
+impl std::error::Error for PlaceOrderError {}
 
 impl std::fmt::Display for PlaceOrderError {
     fn fmt(&self, formatter: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
@@ -512,6 +725,7 @@ impl OrderRegistryClient {
             .get_transaction_count(client.address(), Some(BlockNumber::Pending.into()))
             .await
             .map_err(|e| PlaceOrderError::Transport(e.into()))?;
+        let order_id = params.0;
         let call = self.contract.place_order(params).nonce(nonce);
         let pending_tx = call.send().await.map_err(classify_contract_error)?;
         let tx_hash = pending_tx.tx_hash();
@@ -525,7 +739,7 @@ impl OrderRegistryClient {
             Some(1) => Ok(tx_hash),
             Some(0) => {
                 // A retry can race with the original transaction's confirmation.
-                let reason = if self.is_placed(params.0).await? {
+                let reason = if self.is_placed(order_id).await? {
                     ORDER_ALREADY_EXISTS.to_string()
                 } else {
                     format!("placeOrder tx {:?} reverted", tx_hash)
@@ -590,10 +804,10 @@ pub fn order_params(order: &DbOrderSchema) -> Result<EvmOrderParamsTuple> {
         datetime_to_epoch(&order.creation_time)?,
         (order.energy_kWh * NODE_FLOAT_SCALING_FACTOR).round() as u64,
         (order.energy_rate * NODE_FLOAT_SCALING_FACTOR).round() as u64,
-        metadata.energy_source_preference,
+        metadata.energy_source_mask,
         metadata.energy_type,
         matches!(order.order_type, OrderEnum::Bid),
-        metadata.preferred_trading_partner,
+        metadata.preferred_trading_partners,
         metadata.preferred_energy_rate,
     ))
 }
@@ -601,12 +815,8 @@ pub fn order_params(order: &DbOrderSchema) -> Result<EvmOrderParamsTuple> {
 /// The field rules an order from EWDS has to meet before it is placed.
 pub fn validate_order(mut order: DbOrderSchema) -> Result<DbOrderSchema> {
     order.created_by = validate_offchain_actor_id(&order.created_by).context("Invalid createdBy")?;
-    if let Some(partner) = order
-        .requirements
-        .as_mut()
-        .and_then(|requirements| requirements.trading_partner_id.as_mut())
-    {
-        *partner = validate_offchain_actor_id(partner).context("Invalid preferredTradingPartner")?;
+    if let Some(req) = &order.requirements {
+        req.validate()?;
     }
     order.order_id = normalize_uuid(&order.order_id).context("Invalid orderId")?;
     order.market_id = normalize_uuid(&order.market_id).context("Invalid marketId")?;

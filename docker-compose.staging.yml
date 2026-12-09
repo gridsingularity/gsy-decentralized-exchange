@@ -27,6 +27,8 @@ x-gsy-ewds-env: &gsy-ewds-env
   EWDS_FACILITIES_REQUEST_TOPIC: ${EWDS_FACILITIES_REQUEST_TOPIC:-facilitiesQuery}
   EWDS_FACILITIES_RESPONSE_TOPIC: ${EWDS_FACILITIES_RESPONSE_TOPIC:-facilitiesQueryResponse}
   EWDS_FACILITIES_VALIDATION_REQUEST_TOPIC: ${EWDS_FACILITIES_VALIDATION_REQUEST_TOPIC:-facilitiesValidate}
+  EWDS_RECOVERY_REQUEST_TOPIC: ${EWDS_RECOVERY_REQUEST_TOPIC:-recoverySync}
+  EWDS_RECOVERY_RESPONSE_TOPIC: ${EWDS_RECOVERY_RESPONSE_TOPIC:-recoverySyncResponse}
   EWDS_FACILITIES_VALIDATION_RESPONSE_TOPIC: ${EWDS_FACILITIES_VALIDATION_RESPONSE_TOPIC:-facilitiesValidateResponse}
   EWDS_GUARANTEES_OF_ORIGIN_REQUEST_TOPIC: ${EWDS_GUARANTEES_OF_ORIGIN_REQUEST_TOPIC:-guaranteesOfOriginQuery}
   EWDS_GUARANTEES_OF_ORIGIN_RESPONSE_TOPIC: ${EWDS_GUARANTEES_OF_ORIGIN_RESPONSE_TOPIC:-guaranteesOfOriginQueryResponse}
@@ -46,6 +48,7 @@ x-gsy-ewds-env: &gsy-ewds-env
 services:
 
   gsy-offchain-storage:
+    restart: on-failure
     container_name: gsy-offchain-storage
     image: ghcr.io/gridsingularity/gsy-offchain-storage:latest
     build:
@@ -63,6 +66,7 @@ services:
       APPLICATION_HOST: "0.0.0.0"
       APPLICATION_PORT: "8080"
       DATABASE_NAME: offchain_storage
+      RECOVERY_SERVICE_KEYS: ${RECOVERY_SERVICE_KEYS:-}
       DATABASE_HOST: mongodb
       DATABASE_URL_SCHEME: mongodb
       DATABASE_USERNAME: gsy

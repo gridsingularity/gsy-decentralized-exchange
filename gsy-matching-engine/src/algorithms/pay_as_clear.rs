@@ -213,7 +213,7 @@ mod tests {
             status: OrderStatus::Submitted,
             market_id: id(99),
             time_slot: 1,
-            creation_time: 1,
+            book_position: 1,
             energy,
             energy_rate: rate,
             created_by: id(owner),
@@ -282,8 +282,8 @@ mod tests {
     fn matches_preferences_before_the_standard_market() {
         let mut preferred_bid = order(1, OrderEnum::Bid, 1, 2, 20);
         preferred_bid.requirements = Some(Requirements {
-            trading_partner_id: Some(id(2)),
-            energy_type: None,
+            trading_partner_ids: vec![id(2)],
+            energy_sources: vec![],
             preferred_energy_rate: Some(11),
         });
         let mut matching_data = MatchingData::new(

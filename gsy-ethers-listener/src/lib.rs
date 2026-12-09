@@ -11,7 +11,7 @@ const RECONNECT_DELAY: Duration = Duration::from_secs(2);
 abigen!(
     GsyContracts,
     r#"[
-        event OrderPlaced(bytes16 indexed orderId, bytes16 indexed createdBy, bytes16 indexed marketId, uint64 timeSlot, uint64 creationTime, uint64 energy, uint64 energyRate, uint8 energySourcePreference, uint8 energyType, bool isBid, bytes16 preferredTradingPartner, uint64 preferredEnergyRate)
+        event OrderPlaced(bytes16 indexed orderId, bytes16 indexed createdBy, bytes16 indexed marketId, uint64 timeSlot, uint64 creationTime, uint64 energy, uint64 energyRate, uint8 energySourceMask, uint8 energyType, bool isBid, bytes16[] preferredTradingPartners, uint64 preferredEnergyRate)
         event OrderCancelled(bytes16 indexed orderId)
         event OrderStatusUpdated(bytes16 indexed orderId, uint8 status)
         event TradeMatched(bytes16 indexed tradeId, bytes16 indexed bidId, bytes16 indexed offerId, bytes16 buyerId, bytes16 sellerId, bytes16 marketId, uint64 timeSlot, bytes16 residualBidId, bytes16 residualOfferId, uint256 energy, uint256 price)
@@ -63,7 +63,9 @@ impl ChainEvent {
         let timestamp = self.block_timestamp;
         match self.decode()? {
             GsyContractsEvents::OrderPlacedFilter(event) => {
-                handler.handle_order_placed(event, timestamp).await
+                let meta = self.metadata()?;
+                let position = (meta.block_number.as_u64(), meta.log_index.as_u64());
+                handler.handle_order_placed(event, timestamp, position).await
             }
             GsyContractsEvents::OrderCancelledFilter(event) => {
                 handler.handle_order_cancelled(event, timestamp).await
@@ -109,11 +111,17 @@ pub trait GsyEventHandler: Send + Sync + 'static {
         Ok(())
     }
 
+    /// False while disconnected or applying blocks up to the observed head.
+    async fn set_projection_ready(&self, _ready: bool) -> Result<()> {
+        Ok(())
+    }
+
     // *Filter types are automatically generated from the ABI based on the event name.
     async fn handle_order_placed(
         &self,
         event: OrderPlacedFilter,
         block_timestamp: u64,
+        position: (u64, u64),
     ) -> Result<()>;
     async fn handle_order_cancelled(
         &self,
@@ -166,6 +174,9 @@ impl<H: GsyEventHandler> GsyEthersListener<H> {
         let mut next_block = None;
         loop {
             if let Err(error) = self.run_once(&mut next_block).await {
+                if let Err(e) = self.handler.set_projection_ready(false).await {
+                    error!("Could not mark chain projection unavailable: {e:#}");
+                }
                 error!(
                     "GSy Ethers Listener connection failed or stopped: {:?}. Reconnecting in {:?}...",
                     error, RECONNECT_DELAY
@@ -177,6 +188,7 @@ impl<H: GsyEventHandler> GsyEthersListener<H> {
     }
 
     async fn run_once(&self, next_block: &mut Option<u64>) -> Result<()> {
+        self.handler.set_projection_ready(false).await?;
         info!("Connecting to EVM Node at {}", self.config.node_url);
 
         let provider = Provider::<Ws>::connect(&self.config.node_url).await?;
@@ -213,6 +225,10 @@ impl<H: GsyEventHandler> GsyEthersListener<H> {
         info!("GSy Ethers Listener started. Waiting for blocks...");
 
         loop {
+            let catching_up = number <= head;
+            if catching_up {
+                self.handler.set_projection_ready(false).await?;
+            }
             while number <= head {
                 // Retain the failed block across reconnects instead of skipping its events.
                 *next_block = Some(number);
@@ -236,13 +252,24 @@ impl<H: GsyEventHandler> GsyEthersListener<H> {
                 number += 1;
                 *next_block = Some(number);
             }
-            head = stream
-                .next()
-                .await
-                .ok_or_else(|| anyhow!("Contract block stream ended"))?
-                .number
-                .ok_or_else(|| anyhow!("Block notification has no number"))?
-                .as_u64();
+            // Blocks may have been mined while replaying. Do not briefly expose
+            // a partial book between the replay and its buffered block notifications.
+            if catching_up {
+                head = provider.get_block_number().await?.as_u64();
+                if number <= head {
+                    continue;
+                }
+            }
+            self.handler.set_projection_ready(true).await?;
+            while head < number {
+                head = stream
+                    .next()
+                    .await
+                    .ok_or_else(|| anyhow!("Contract block stream ended"))?
+                    .number
+                    .ok_or_else(|| anyhow!("Block notification has no number"))?
+                    .as_u64();
+            }
         }
     }
 

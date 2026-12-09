@@ -14,7 +14,7 @@ use bson::serde_helpers::{
 use chrono::{DateTime, Utc};
 use serde::{Deserialize, Serialize};
 
-use crate::utils::{bytes16_to_hex, hex_to_bytes16, NODE_FLOAT_SCALING_FACTOR};
+use crate::utils::{hex_to_bytes16, NODE_FLOAT_SCALING_FACTOR};
 
 #[derive(Serialize, Deserialize, Debug, Clone, PartialEq, PartialOrd)]
 #[serde(rename_all = "lowercase")]
@@ -129,104 +129,101 @@ pub fn energy_type_from_contract(value: u8) -> Option<EnergyType> {
     }
 }
 
-pub fn order_energy_source_preference_to_contract(order: &DbOrderSchema) -> u8 {
-    order
-        .requirements
-        .as_ref()
-        .and_then(|requirements| requirements.energy_type.as_ref())
-        .map(energy_type_to_contract)
-        .unwrap_or(energy_type_to_contract(&EnergyType::None))
-}
-
-pub fn attribute_energy_type_to_contract(order: &DbOrderSchema) -> u8 {
-    order
-        .attributes
-        .as_ref()
-        .map(|attributes| energy_type_to_contract(&attributes.energy_type))
-        .unwrap_or(energy_type_to_contract(&EnergyType::None))
-}
-
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+#[derive(Debug, Clone, PartialEq, Eq)]
 pub struct ContractOrderMetadata {
-    pub energy_source_preference: u8,
+    pub energy_source_mask: u8,
     pub energy_type: u8,
-    pub preferred_trading_partner: [u8; 16],
+    pub preferred_trading_partners: Vec<[u8; 16]>,
     pub preferred_energy_rate: u64,
 }
 
-/// Encode metadata whose partner IDs have already been converted to on-chain actor hashes.
+fn source_mask(sources: &[EnergyType]) -> Result<u8> {
+    let mut mask = 0;
+    for source in sources {
+        let id = energy_type_to_contract(source);
+        anyhow::ensure!(id != 0, "NONE is not a preferred energy source");
+        let bit = 1 << (id - 1);
+        anyhow::ensure!(mask & bit == 0, "Duplicate energySourcePreference");
+        mask |= bit;
+    }
+    Ok(mask)
+}
+
+/// Partner IDs must already be on-chain pseudonyms. Sorted hashes let the contract
+/// reject duplicates in one pass without assigning meaning to input order.
 pub fn order_metadata_to_contract(
     requirements: Option<&DbRequirements>,
     attributes: Option<&DbAttributes>,
 ) -> Result<ContractOrderMetadata> {
+    let mut partners = Vec::new();
+    if let Some(req) = requirements {
+        for id in &req.trading_partner_ids {
+            partners.push(
+                hex_to_bytes16(id)
+                    .filter(|hash| *hash != [0; 16])
+                    .ok_or_else(|| {
+                        anyhow!("Partner ID must be an on-chain actor hash before encoding")
+                    })?,
+            );
+        }
+        partners.sort_unstable();
+        anyhow::ensure!(
+            !partners.windows(2).any(|p| p[0] == p[1]),
+            "Duplicate preferredTradingPartner"
+        );
+    }
     Ok(ContractOrderMetadata {
-        energy_source_preference: requirements
-            .and_then(|value| value.energy_type.as_ref())
-            .map(energy_type_to_contract)
-            .unwrap_or_default(),
-        energy_type: attributes
-            .map(|value| energy_type_to_contract(&value.energy_type))
-            .unwrap_or_default(),
-        preferred_trading_partner: requirements
-            .and_then(|value| value.trading_partner_id.as_deref())
-            .map(resolved_partner_id)
-            .transpose()?
-            .unwrap_or_default(),
+        energy_source_mask: source_mask(requirements.map_or(&[], |r| r.energy_sources.as_slice()))?,
+        energy_type: attributes.map_or(0, |a| energy_type_to_contract(&a.energy_type)),
+        preferred_trading_partners: partners,
         preferred_energy_rate: requirements
-            .and_then(|value| value.preferred_energy_rate)
-            .map(|rate| (rate * NODE_FLOAT_SCALING_FACTOR).round() as u64)
-            .unwrap_or_default(),
+            .and_then(|r| r.preferred_energy_rate)
+            .map_or(0, |rate| (rate * NODE_FLOAT_SCALING_FACTOR).round() as u64),
     })
 }
 
-fn resolved_partner_id(id: &str) -> Result<[u8; 16]> {
-    hex_to_bytes16(id)
-        .filter(|value| *value != [0; 16])
-        .ok_or_else(|| {
-            anyhow!("Partner ID must be an on-chain actor hash before encoding")
-        })
-}
-
-/// Decode the wire representation; the indexer resolves partner IDs via its ID mapping.
+/// The indexer resolves all partner pseudonyms before publishing this snapshot.
 pub fn order_metadata_from_contract(
-    metadata: ContractOrderMetadata,
+    source_mask: u8,
+    energy_type: u8,
+    preferred_rate: u64,
+    partners: Vec<String>,
 ) -> (Option<DbRequirements>, Option<DbAttributes>) {
-    let preferred_trading_partner = bytes16_to_optional_hex(metadata.preferred_trading_partner);
-    let preferred_energy_type = non_empty_energy_type(metadata.energy_source_preference);
-    let preferred_energy_rate = (metadata.preferred_energy_rate != 0)
-        .then_some(metadata.preferred_energy_rate as f64 / NODE_FLOAT_SCALING_FACTOR);
-    let requirements = if preferred_trading_partner.is_some()
-        || preferred_energy_type.is_some()
-        || preferred_energy_rate.is_some()
-    {
-        Some(DbRequirements {
-            trading_partner_id: preferred_trading_partner,
-            energy_type: preferred_energy_type,
-            preferred_energy_rate,
-        })
-    } else {
-        None
-    };
-
-    let attributes =
-        non_empty_energy_type(metadata.energy_type).map(|energy_type| DbAttributes { energy_type });
-
+    let energy_sources = (1..=5)
+        .filter(|id| source_mask & (1 << (id - 1)) != 0)
+        .filter_map(energy_type_from_contract)
+        .collect::<Vec<_>>();
+    let requirements = (!partners.is_empty() || !energy_sources.is_empty() || preferred_rate != 0)
+        .then_some(DbRequirements {
+            trading_partner_ids: partners,
+            energy_sources,
+            preferred_energy_rate: (preferred_rate != 0)
+                .then_some(preferred_rate as f64 / NODE_FLOAT_SCALING_FACTOR),
+        });
+    let attributes = energy_type_from_contract(energy_type)
+        .filter(|kind| *kind != EnergyType::None)
+        .map(|energy_type| DbAttributes { energy_type });
     (requirements, attributes)
 }
 
-fn bytes16_to_optional_hex(value: [u8; 16]) -> Option<String> {
-    (value != [0; 16]).then(|| bytes16_to_hex(value))
-}
-
-fn non_empty_energy_type(value: u8) -> Option<EnergyType> {
-    energy_type_from_contract(value).filter(|energy_type| *energy_type != EnergyType::None)
-}
-
-#[derive(Serialize, Deserialize, Debug, Clone, PartialEq, PartialOrd)]
+#[derive(Serialize, Deserialize, Debug, Clone, Default, PartialEq, PartialOrd)]
 pub struct DbRequirements {
-    pub trading_partner_id: Option<String>,
-    pub energy_type: Option<EnergyType>,
+    pub trading_partner_ids: Vec<String>,
+    pub energy_sources: Vec<EnergyType>,
     pub preferred_energy_rate: Option<f64>,
+}
+
+impl DbRequirements {
+    pub fn validate(&self) -> Result<()> {
+        let mut owners = std::collections::HashSet::new();
+        for owner in &self.trading_partner_ids {
+            crate::utils::validate_offchain_actor_id(owner)
+                .map_err(|e| anyhow!("Invalid preferredTradingPartner: {e}"))?;
+            anyhow::ensure!(owners.insert(owner), "Duplicate preferredTradingPartner");
+        }
+        source_mask(&self.energy_sources)?;
+        Ok(())
+    }
 }
 
 #[derive(Serialize, Deserialize, Debug, Clone, PartialEq, PartialOrd)]

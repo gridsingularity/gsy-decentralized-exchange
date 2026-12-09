@@ -30,6 +30,8 @@ x-gsy-ewds-env: &gsy-ewds-env
   EWDS_FACILITIES_REQUEST_TOPIC: "facilitiesQueryTest"
   EWDS_FACILITIES_RESPONSE_TOPIC: "facilitiesQueryTestResponse"
   EWDS_FACILITIES_VALIDATION_REQUEST_TOPIC: "facilitiesValidateTest"
+  EWDS_RECOVERY_REQUEST_TOPIC: "recoverySyncTest"
+  EWDS_RECOVERY_RESPONSE_TOPIC: "recoverySyncTestResponse"
   EWDS_FACILITIES_VALIDATION_RESPONSE_TOPIC: "facilitiesValidateTestResponse"
   EWDS_GUARANTEES_OF_ORIGIN_REQUEST_TOPIC: "guaranteesOfOriginQueryTest"
   EWDS_GUARANTEES_OF_ORIGIN_RESPONSE_TOPIC: "guaranteesOfOriginQueryTestResponse"
@@ -76,6 +78,8 @@ services:
       APPLICATION_HOST: "0.0.0.0"
       APPLICATION_PORT: "8080"
       DATABASE_NAME: offchain_storage
+      # Public test credentials for this isolated deployment only.
+      RECOVERY_SERVICE_KEYS: '{"matcher":"eaeaeaeaeaeaeaeaeaeaeaeaeaeaeaeaeaeaeaeaeaeaeaeaeaeaeaeaeaeaeaea","community-client":"ebebebebebebebebebebebebebebebebebebebebebebebebebebebebebebebeb"}'
       DATABASE_HOST: mongodb
       DATABASE_URL_SCHEME: mongodb
       DATABASE_USERNAME: gsy
@@ -129,6 +133,8 @@ services:
       PAY_AS_CLEAR_CLEARINGS_PER_MARKET: ${PAY_AS_CLEAR_CLEARINGS_PER_MARKET:-120}
       PAY_AS_CLEAR_FINAL_CLEARING_LEAD_SECONDS: ${PAY_AS_CLEAR_FINAL_CLEARING_LEAD_SECONDS:-}
       EWDS_MATCHING_ENGINE_CLIENT_ID: ${EWDS_MATCHING_ENGINE_CLIENT_ID:-gsymatchingengine}
+      RECOVERY_SERVICE_ID: matcher
+      RECOVERY_SERVICE_KEY: "eaeaeaeaeaeaeaeaeaeaeaeaeaeaeaeaeaeaeaeaeaeaeaeaeaeaeaeaeaeaeaea"
 
   gsy-community-client:
     container_name: gsy-community-client
@@ -150,6 +156,8 @@ services:
       COMMUNITY_CLIENT_PRIVATE_KEY: ${COMMUNITY_CLIENT_PRIVATE_KEY:-0xac0974bec39a17e36ba4a6b4d238ff944bacb478cbed5efcae784d7bf4f2ff80}
       EWDS_ENABLE_HANDLER: "${EWDS_ENABLE_HANDLER:-false}"
       EWDS_COMMUNITY_CLIENT_ID: ${EWDS_COMMUNITY_CLIENT_ID:-gsycommunityclient}
+      RECOVERY_SERVICE_ID: community-client
+      RECOVERY_SERVICE_KEY: "ebebebebebebebebebebebebebebebebebebebebebebebebebebebebebebebeb"
       MATCHING_ALGORITHM: ${MATCHING_ALGORITHM:-pay_as_bid}
 
   gsy-market-orchestrator:

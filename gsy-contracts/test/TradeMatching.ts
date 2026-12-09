@@ -72,10 +72,10 @@ describe("TradeMatching", function () {
       creationTime: 900,
       energy: 100,
       energyRate: 50,
-      energySourcePreference: ENERGY_TYPE_GREEN,
+      energySourceMask: ENERGY_TYPE_GREEN,
       energyType: ENERGY_TYPE_NONE,
       isBid: ORDER_TYPE_BID,
-      preferredTradingPartner: sellerActorId,
+      preferredTradingPartners: [sellerActorId],
       preferredEnergyRate: 45,
     };
 
@@ -87,10 +87,10 @@ describe("TradeMatching", function () {
       creationTime: 900,
       energy: 100,
       energyRate: 40,
-      energySourcePreference: ENERGY_TYPE_NONE,
+      energySourceMask: ENERGY_TYPE_NONE,
       energyType: ENERGY_TYPE_GREEN,
       isBid: ORDER_TYPE_ASK,
-      preferredTradingPartner: ZERO_BYTES16,
+      preferredTradingPartners: [] as string[],
       preferredEnergyRate: 0,
     };
 
@@ -111,8 +111,8 @@ describe("TradeMatching", function () {
     const bid2 = {
       ...bid,
       orderId: bytes16Id("bid-2"),
-      energySourcePreference: ENERGY_TYPE_NONE,
-      preferredTradingPartner: ZERO_BYTES16,
+      energySourceMask: ENERGY_TYPE_NONE,
+      preferredTradingPartners: [] as string[],
       preferredEnergyRate: 0,
     };
     const offer2 = { ...offer, orderId: bytes16Id("offer-2") };
@@ -175,15 +175,14 @@ describe("TradeMatching", function () {
     it(`Should validate preferred counterparties: ${bidPartner}/${offerPartner}`, async function () {
       const { tradeMatching, registry, buyer, seller, operator, bid: originalBid, offer: originalOffer } =
         await loadFixture(deployMatchingFixture);
-      const bid = { ...originalBid };
+      const bid = { ...originalBid, energySourceMask: 0 };
       const offer = { ...originalOffer };
       const partner = (kind: string, counterparty: typeof bid) =>
-        kind === "none" ? ZERO_BYTES16
-          : kind === "counterparty" ? counterparty.createdBy
+        kind === "none" ? [] : [kind === "counterparty" ? counterparty.createdBy
           : kind === "order-id" ? counterparty.orderId
-          : bytes16Id("unavailable-partner");
-      bid.preferredTradingPartner = partner(bidPartner, offer);
-      offer.preferredTradingPartner = partner(offerPartner, bid);
+          : bytes16Id("unavailable-partner")];
+      bid.preferredTradingPartners = partner(bidPartner, offer);
+      offer.preferredTradingPartners = partner(offerPartner, bid);
       bid.preferredEnergyRate = offer.preferredEnergyRate = 45;
       await registry.connect(buyer).placeOrder(bid);
       await registry.connect(seller).placeOrder(offer);
@@ -198,13 +197,33 @@ describe("TradeMatching", function () {
           .to.emit(tradeMatching, "TradeMatched");
       } else {
         await expect(tradeMatching.connect(operator).submitMatches(asMarketBatch([matchData])))
-          .to.be.revertedWithCustomError(tradeMatching, "InvalidPreferredPartner");
+          .to.be.revertedWithCustomError(tradeMatching, "InvalidPreferences");
         expect(await registry.getStatus(bid.orderId)).to.equal(1);
         expect(await registry.getStatus(offer.orderId)).to.equal(1);
         // Preferences are not exclusive restrictions on standard matching.
         await expect(tradeMatching.connect(operator).submitMatches(asMarketBatch([{ ...matchData, matchType: 0 }])))
           .to.emit(tradeMatching, "TradeMatched");
       }
+    });
+  }
+
+  for (const [partnerFilter, source, eligible] of [
+    ["includes", 3, true], ["none", 2, true], ["includes", 1, false],
+    ["excludes", 3, false], ["none", 0, false],
+  ] as const) {
+    it('Should combine the buyer source mask with the partner set: ' + partnerFilter + '/' + source, async function () {
+      const { tradeMatching, registry, buyer, seller, operator, bid, offer, standardMatch } = await loadFixture(deployMatchingFixture);
+      const other = bytes16Id("other-owner");
+      const partners = partnerFilter === "none" ? [] : partnerFilter === "includes" ? [other, offer.createdBy].sort() : [other];
+      const b = { ...bid, preferredTradingPartners: partners, energySourceMask: 2 | 4 }; // PV or hydro
+      const o = { ...offer, energyType: source };
+      await registry.connect(buyer).placeOrder(b);
+      await registry.connect(seller).placeOrder(o);
+      const result = tradeMatching.connect(operator).submitMatches(asMarketBatch([{
+        ...standardMatch("source-validation", b, o, 45), matchType: 1,
+      }]));
+      if (eligible) await expect(result).to.emit(tradeMatching, "TradeMatched");
+      else await expect(result).to.be.revertedWithCustomError(tradeMatching, "InvalidPreferences");
     });
   }
 
@@ -236,7 +255,7 @@ describe("TradeMatching", function () {
       offer.energyRate = offerRate;
       bid.preferredEnergyRate = bidPreferred;
       offer.preferredEnergyRate = offerPreferred;
-      offer.preferredTradingPartner = bid.createdBy;
+      offer.preferredTradingPartners = [bid.createdBy];
       await registry.connect(buyer).placeOrder(bid);
       await registry.connect(seller).placeOrder(offer);
       const matchData = {
@@ -267,11 +286,11 @@ describe("TradeMatching", function () {
     it(`Should reject self-trades for match type ${matchType}`, async function () {
       const { tradeMatching, registry, buyer, operator, bid: originalBid, offer: originalOffer } =
         await loadFixture(deployMatchingFixture);
-      const bid = { ...originalBid, preferredTradingPartner: originalBid.createdBy };
+      const bid = { ...originalBid, preferredTradingPartners: [originalBid.createdBy] };
       const offer = {
         ...originalOffer,
         createdBy: bid.createdBy,
-        preferredTradingPartner: bid.createdBy,
+        preferredTradingPartners: [bid.createdBy],
         preferredEnergyRate: bid.preferredEnergyRate,
       };
       await registry.connect(buyer).placeOrder(bid);
@@ -533,7 +552,10 @@ describe("TradeMatching", function () {
         const { tradeMatching, registry, buyer, seller, operator, bid, offer } =
           await loadFixture(deployMatchingFixture);
         const orders = { bid, offer };
-        orders[side] = { ...orders[side], energy: 150 };
+        orders[side] = {
+          ...orders[side], energy: 150, energySourceMask: 2 | 4,
+          preferredTradingPartners: [bytes16Id("first-owner"), bytes16Id("second-owner")].sort(),
+        };
         const otherSide = side === "bid" ? "offer" : "bid";
         const counterpart = {
           ...orders[otherSide],
@@ -576,12 +598,13 @@ describe("TradeMatching", function () {
         await expect(firstTx).to.emit(registry, "OrderPlaced").withArgs(
           residual.orderId, residual.createdBy, residual.marketId, residual.timeSlot,
           residual.creationTime, residual.energy, residual.energyRate,
-          residual.energySourcePreference, residual.energyType, residual.isBid,
-          residual.preferredTradingPartner, residual.preferredEnergyRate,
+          residual.energySourceMask, residual.energyType, residual.isBid,
+          residual.preferredTradingPartners, residual.preferredEnergyRate,
         );
         const stored = await registry.getOrder(residual.orderId);
         for (const [field, value] of Object.entries(residual)) {
-          expect(stored[field], field).to.equal(value);
+          if (Array.isArray(value)) expect(stored[field], field).to.deep.equal(value);
+          else expect(stored[field], field).to.equal(value);
         }
         expect(await registry.getStatus(orders[side].orderId)).to.equal(ORDER_STATUS_PARTIALLY_FILLED);
         expect(await registry.getStatus(orders[otherSide].orderId)).to.equal(ORDER_STATUS_FILLED);
@@ -953,7 +976,7 @@ describe("TradeMatching", function () {
   for (const side of ["bid", "offer"] as const) {
     for (const field of [
       "isBid",
-      "preferredTradingPartner",
+      "preferredTradingPartners",
       "preferredEnergyRate",
     ] as const) {
       it(`Should reject a changed ${field} on the ${side}`, async function () {
@@ -968,7 +991,7 @@ describe("TradeMatching", function () {
           ? !order.isBid
           : field === "preferredEnergyRate"
             ? order.preferredEnergyRate + 1
-            : bytes16Id("different-partner");
+            : [bytes16Id("different-partner")];
         const matchData = {
           tradeId: bytes16Id("trade-tampered"),
           bid,
