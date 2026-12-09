@@ -8,6 +8,7 @@ mod asset_measurements_service;
 mod forecasts_service;
 mod market_service;
 mod measurements_service;
+mod price_limits_service;
 
 pub use collection::*;
 pub use connection::*;

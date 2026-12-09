@@ -7,6 +7,7 @@ use blake2_rfc::blake2b::blake2b;
 use gsy_offchain_primitives::MarketType;
 use gsy_offchain_primitives::db_api_schema::market::{AreaTopologySchema, MarketTopologySchema};
 use gsy_offchain_primitives::db_api_schema::orders::{DbOrderSchema, Order, OrderStatus};
+use gsy_offchain_primitives::db_api_schema::price_limits::MarketPriceLimitsSchema;
 use gsy_offchain_primitives::db_api_schema::profiles::{ForecastSchema, MeasurementSchema};
 use gsy_offchain_primitives::utils::{h256_to_string, read_env_or, string_to_h256};
 use reqwest::Client;
@@ -150,6 +151,7 @@ pub struct AreaMarketInfoAdapter {
     internal_orders_url: String,
     pub internal_topology_url: String,
     pub internal_community_market_url: String,
+    internal_price_limits_url: String,
 }
 
 impl AreaMarketInfoAdapter {
@@ -162,6 +164,7 @@ impl AreaMarketInfoAdapter {
             internal_orders_url: hostname.clone() + "/orders",
             internal_topology_url: hostname.clone() + "/market",
             internal_community_market_url: hostname.clone() + "/community-market",
+            internal_price_limits_url: hostname.clone() + "/price-limits",
         }
     }
 
@@ -251,6 +254,23 @@ impl AreaMarketInfoAdapter {
                 .await?
                 .error_for_status()?;
         }
+        Ok(())
+    }
+
+    /// Store the price limits applied to each market, replacing a market's earlier record.
+    pub async fn forward_price_limits(
+        &self,
+        limits: &[MarketPriceLimitsSchema],
+    ) -> Result<(), reqwest::Error> {
+        if limits.is_empty() {
+            return Ok(());
+        }
+        self.client
+            .post(&self.internal_price_limits_url)
+            .json(limits)
+            .send()
+            .await?
+            .error_for_status()?;
         Ok(())
     }
 

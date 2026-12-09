@@ -1,5 +1,6 @@
 use gsy_offchain_primitives::db_api_schema::market::MarketTopologySchema;
 use gsy_offchain_primitives::db_api_schema::orders::DbOrderSchema;
+use gsy_offchain_primitives::db_api_schema::price_limits::MarketPriceLimitsSchema;
 use gsy_offchain_primitives::db_api_schema::profiles::{ForecastSchema, MeasurementSchema};
 use gsy_offchain_primitives::db_api_schema::trades::TradeSchema;
 use std::sync::{Arc, RwLock};
@@ -17,4 +18,5 @@ pub struct InMemoryDb {
     pub(crate) measurements: InMemoryCollection<MeasurementSchema>,
     pub(crate) forecasts: InMemoryCollection<ForecastSchema>,
     pub(crate) markets: InMemoryCollection<MarketTopologySchema>,
+    pub(crate) price_limits: InMemoryCollection<MarketPriceLimitsSchema>,
 }

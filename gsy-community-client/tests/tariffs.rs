@@ -1,6 +1,10 @@
 use chrono::TimeZone;
 use chrono_tz::Europe::Zurich;
 use gsy_community_client::tariffs::{delivery_year, PriceLimits, StaticTariff, TariffComponents};
+use gsy_offchain_primitives::db_api_schema::market::MarketTopologySchema;
+use gsy_offchain_primitives::db_api_schema::price_limits::{
+    GridPriceSource, MarketPriceLimitsSchema,
+};
 use std::collections::HashMap;
 
 fn zurich(year: i32, month: u32, day: u32, hour: u32, minute: u32) -> u64 {
@@ -266,4 +270,64 @@ fn inter_community_rates_sit_above_the_intra_community_ones() {
         let (inter_bid, inter_offer) = inter.rates_at(now, open, close);
         assert!(inter_bid >= intra_bid && inter_offer >= intra_offer, "at {now}");
     }
+}
+
+fn market(community_name: &str, time_slot: u64) -> MarketTopologySchema {
+    MarketTopologySchema {
+        market_id: format!("market_of_{community_name}"),
+        community_uuid: "uuid".to_string(),
+        community_name: community_name.to_string(),
+        time_slot: time_slot as u32,
+        creation_time: 0,
+        community_areas: vec![],
+    }
+}
+
+#[test]
+fn intra_community_record_states_an_energy_only_price() {
+    let tariff = StaticTariff::bundled().unwrap();
+    let slot = zurich(2026, 12, 9, 13, 0);
+    let market = market("GaramèDistrict", slot);
+    let limits = tariff.intra_community_limits("GaramèDistrict", slot).unwrap();
+
+    assert_eq!(
+        tariff.intra_community_record(&market, limits, slot - 7_200),
+        MarketPriceLimitsSchema {
+            market_id: "market_of_GaramèDistrict".to_string(),
+            community_name: "GaramèDistrict".to_string(),
+            time_slot: slot as u32,
+            creation_time: (slot - 7_200) as u32,
+            min_rate: 0.06,
+            max_rate: 0.1240,
+            injection: 0.06,
+            energy: 0.1240,
+            grid: None,
+            grid_source: None,
+        }
+    );
+}
+
+#[test]
+fn inter_community_record_states_the_grid_price_and_its_source() {
+    let tariff = StaticTariff::bundled().unwrap();
+    let slot = zurich(2026, 12, 9, 18, 0);
+    let market = market("INTER_COMMUNITY", slot);
+
+    let limits = tariff.inter_community_limits(slot, Some(0.1647)).unwrap();
+    let dynamic = tariff.inter_community_record(&market, limits, Some(0.1647), slot);
+    assert_eq!(dynamic.grid, Some(0.1647));
+    assert_eq!(dynamic.grid_source, Some(GridPriceSource::Dynamic));
+    assert_eq!(dynamic.energy, 0.1240);
+    assert_close(dynamic.max_rate, 0.2887, "dynamic ceiling");
+    assert_close(dynamic.energy + dynamic.grid.unwrap(), dynamic.max_rate, "components");
+
+    let limits = tariff.inter_community_limits(slot, None).unwrap();
+    let fallback = tariff.inter_community_record(&market, limits, None, slot);
+    assert_eq!(fallback.grid, Some(0.0970));
+    assert_eq!(fallback.grid_source, Some(GridPriceSource::Constant));
+    assert_close(fallback.max_rate, 0.2210, "fallback ceiling");
+
+    assert!(!dynamic.same_limits(&fallback));
+    let later = MarketPriceLimitsSchema { creation_time: dynamic.creation_time + 300, ..dynamic.clone() };
+    assert!(dynamic.same_limits(&later));
 }

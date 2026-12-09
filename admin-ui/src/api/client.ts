@@ -14,6 +14,7 @@ import type {
   CommunitySummary,
   DbOrderSchema,
   ForecastSchema,
+  MarketPriceLimitsSchema,
   MarketTopologySchema,
   MeasurementSchema,
   TradeCanonicalSchema,
@@ -167,4 +168,22 @@ export function getTradedEnergy(
   window?: TimeWindow,
 ): Promise<TradedEnergyResponse> {
   return apiGet<TradedEnergyResponse>('/traded-energy', { id, ...window });
+}
+
+/**
+ * GET /price-limits?market_id?&community_name?&start_time?&end_time?
+ * Resolves to an empty list when the backend does not expose the endpoint yet
+ * or the request fails: the limits are an annotation, never worth failing a
+ * view for.
+ */
+export async function getPriceLimits(
+  params?: { market_id?: string; community_name?: string } & TimeWindow,
+): Promise<MarketPriceLimitsSchema[]> {
+  try {
+    return await apiGet<MarketPriceLimitsSchema[]>('/price-limits', {
+      ...params,
+    });
+  } catch {
+    return [];
+  }
 }

@@ -16,6 +16,7 @@
 import type {
   AssetType,
   DbOrderSchema,
+  MarketPriceLimitsSchema,
   MarketTopologySchema,
   OrderStatus,
   TradeCanonicalSchema,
@@ -68,6 +69,8 @@ export interface AssetOrderRow {
   energyRate: number;
   /** `energyRate × energy`. */
   total: number;
+  /** Floor and ceiling applied to the order's market, when recorded. */
+  limits: { min: number; max: number } | null;
   status: OrderStatus;
 }
 
@@ -78,7 +81,9 @@ export interface AssetOrderRow {
 export function assetOrderRows(
   orders: DbOrderSchema[],
   slot: AssetSlot,
+  limits: MarketPriceLimitsSchema[] = [],
 ): AssetOrderRow[] {
+  const marketLimits = limits.find((l) => l.market_id === slot.market_id);
   const rows: AssetOrderRow[] = [];
   for (const o of orders) {
     const comp =
@@ -93,6 +98,9 @@ export function assetOrderRows(
       energy: comp.energy,
       energyRate: comp.energy_rate,
       total: orderTotal(comp),
+      limits: marketLimits
+        ? { min: marketLimits.min_rate, max: marketLimits.max_rate }
+        : null,
       status: o.status,
     });
   }

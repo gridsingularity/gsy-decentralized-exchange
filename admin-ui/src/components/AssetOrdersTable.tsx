@@ -30,6 +30,7 @@ export default function AssetOrdersTable({ rows }: Props) {
             <th>Side</th>
             <th className="num">Energy</th>
             <th className="num">energy_rate (per kWh)</th>
+            <th className="num">Limits (floor – ceiling)</th>
             <th className="num">Total</th>
             <th>Status</th>
           </tr>
@@ -49,6 +50,11 @@ export default function AssetOrdersTable({ rows }: Props) {
               </td>
               <td className="num">{r.energy}</td>
               <td className="num">{r.energyRate.toFixed(4)}</td>
+              <td className="num">
+                {r.limits === null
+                  ? '—'
+                  : `${r.limits.min.toFixed(4)} – ${r.limits.max.toFixed(4)}`}
+              </td>
               <td className="num">{r.total.toFixed(4)}</td>
               <td>{r.status}</td>
             </tr>

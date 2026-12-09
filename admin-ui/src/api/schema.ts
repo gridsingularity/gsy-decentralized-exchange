@@ -148,3 +148,22 @@ export interface TradedEnergyResponse {
   id: string;
   traded_energy: TimeSeriesPoint[];
 }
+
+export type GridPriceSource = 'Dynamic' | 'Constant';
+
+// Returned by GET /price-limits: the price range the community client applied
+// to one market's orders, per kWh, and the tariff components it was built from.
+// `grid`/`grid_source` are null for a community's own market, whose price is
+// energy-only; the inter-community market's ceiling is `energy + grid`.
+export interface MarketPriceLimitsSchema {
+  market_id: string;
+  community_name: string;
+  time_slot: number; // u32 seconds
+  creation_time: number;
+  min_rate: number;
+  max_rate: number;
+  injection: number;
+  energy: number;
+  grid: number | null;
+  grid_source: GridPriceSource | null;
+}

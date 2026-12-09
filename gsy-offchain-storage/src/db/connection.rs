@@ -5,6 +5,7 @@ use crate::db::in_memory::{InMemoryCollection, InMemoryDb};
 use crate::db::market_service::MarketService;
 use crate::db::measurements_service::MeasurementsService;
 use crate::db::order_service::OrderService;
+use crate::db::price_limits_service::PriceLimitsService;
 use crate::db::trade_service::TradeService;
 use actix_web::web;
 use anyhow::Result;
@@ -55,6 +56,9 @@ impl DatabaseWrapper {
         self.into()
     }
     pub fn markets(&self) -> MarketService {
+        self.into()
+    }
+    pub fn price_limits(&self) -> PriceLimitsService {
         self.into()
     }
 }
@@ -136,5 +140,17 @@ async fn preload(db: &DatabaseWrapper) -> Result<()> {
         );
     }
     db.markets().0.ensure_id_index().await?;
+    // Backs the market_id upsert key of the price limits. Not worth stopping the service for.
+    if let Err(e) = db
+        .price_limits()
+        .0
+        .ensure_unique_index(mongodb::bson::doc! {"market_id": 1})
+        .await
+    {
+        tracing::error!(
+            "Failed to create the unique market_id index on price_limits: {:?}. Continuing without it; upserts still work but scan the collection",
+            e
+        );
+    }
     Ok(())
 }

@@ -6,6 +6,7 @@ mod helpers;
 mod market;
 mod measurements_forecasts;
 mod orders;
+mod price_limits;
 mod traded_energy;
 pub mod trades;
 mod trades_canonical;

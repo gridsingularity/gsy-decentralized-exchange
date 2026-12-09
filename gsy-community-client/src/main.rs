@@ -24,6 +24,7 @@ use gsy_community_client::topology::TopologyManager;
 use gsy_offchain_primitives::aggregation::aggregate_net_import;
 use gsy_offchain_primitives::constants::GlobalConstants;
 use gsy_offchain_primitives::db_api_schema::market::{AreaTopologySchema, MarketTopologySchema};
+use gsy_offchain_primitives::db_api_schema::price_limits::MarketPriceLimitsSchema;
 use gsy_offchain_primitives::db_api_schema::profiles::ForecastSchema;
 use gsy_offchain_primitives::utils::{
     community_id_from_uuid, h256_to_string, read_env_or, string_to_h256,
@@ -502,9 +503,13 @@ impl AppState {
         // Communities not on the inter-community list that have already been reported as
         // ready for it, so the readiness line is logged once per run.
         let mut reported_ready: HashSet<String> = HashSet::new();
+        // The price limits already stored per market id, so a market's limits are sent to
+        // storage once, and again only if they change.
+        let mut stored_limits: HashMap<String, MarketPriceLimitsSchema> = HashMap::new();
 
         loop {
             let now = get_current_timestamp_in_secs();
+            let mut applied_limits: Vec<MarketPriceLimitsSchema> = Vec::new();
 
             let open_timeslots = open_spot_market_timeslots(now);
             if open_timeslots.is_empty() {
@@ -555,7 +560,7 @@ impl AppState {
                              rate {:.4}, offer rate {:.4}",
                             timeslot, limits.min_rate, limits.max_rate, bid_rate, offer_rate
                         );
-                        Some((bid_rate, offer_rate))
+                        Some((limits, bid_rate, offer_rate))
                     }
                     Err(e) => {
                         error!(
@@ -664,6 +669,8 @@ impl AppState {
                                 bid_rate,
                                 offer_rate
                             );
+                            applied_limits
+                                .push(self.tariff.intra_community_record(&market, limits, now));
                             (bid_rate, offer_rate)
                         }
                         Err(e) => {
@@ -713,9 +720,15 @@ impl AppState {
                     }
                 }
 
-                if let (Some(inter_market), Some((bid_rate, offer_rate))) =
+                if let (Some(inter_market), Some((limits, bid_rate, offer_rate))) =
                     (inter_market, inter_community_rates)
                 {
+                    applied_limits.push(self.tariff.inter_community_record(
+                        &inter_market,
+                        limits,
+                        dynamic_grid,
+                        now,
+                    ));
                     self.publish_inter_community_orders(
                         &inter_market,
                         timeslot,
@@ -728,6 +741,21 @@ impl AppState {
                     .await;
                 }
             }
+
+            applied_limits.retain(|limits| {
+                stored_limits
+                    .get(&limits.market_id)
+                    .is_none_or(|stored| !stored.same_limits(limits))
+            });
+            match self.api_adapter.forward_price_limits(&applied_limits).await {
+                Ok(()) => stored_limits.extend(
+                    applied_limits
+                        .into_iter()
+                        .map(|limits| (limits.market_id.clone(), limits)),
+                ),
+                Err(e) => warn!("Failed to store the price limits of this tick: {}", e),
+            }
+            stored_limits.retain(|_, limits| limits.time_slot as u64 >= window_start);
 
             sleep(Duration::from_secs(interval_sec)).await;
         }

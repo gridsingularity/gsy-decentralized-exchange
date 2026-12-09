@@ -1,6 +1,10 @@
 use super::static_tariff::{StaticTariff, DEFAULT_COMMUNITY};
 use crate::node_connector::orders::calculate_order_rate;
 use anyhow::{bail, Result};
+use gsy_offchain_primitives::db_api_schema::market::MarketTopologySchema;
+use gsy_offchain_primitives::db_api_schema::price_limits::{
+    GridPriceSource, MarketPriceLimitsSchema,
+};
 
 /// Price range of a market's orders for one delivery slot, in currency per kWh. Bids ramp
 /// from `min_rate` up to `max_rate` and offers the other way.
@@ -68,5 +72,59 @@ impl StaticTariff {
             bail!("grid price must be finite and non-negative, got {grid}");
         }
         PriceLimits::new(tariff.injection, tariff.energy + grid)
+    }
+}
+
+/// The records kept in the off-chain storage of the limits applied to a market, so that a
+/// price can be explained later and billing knows what an inter-community price contains.
+impl StaticTariff {
+    /// Record of [`Self::intra_community_limits`] for `market`.
+    pub fn intra_community_record(
+        &self,
+        market: &MarketTopologySchema,
+        limits: PriceLimits,
+        now: u64,
+    ) -> MarketPriceLimitsSchema {
+        let tariff = self.components_at(&market.community_name, market.time_slot as u64);
+        MarketPriceLimitsSchema {
+            market_id: market.market_id.clone(),
+            community_name: market.community_name.clone(),
+            time_slot: market.time_slot,
+            creation_time: now as u32,
+            min_rate: limits.min_rate,
+            max_rate: limits.max_rate,
+            injection: tariff.injection,
+            energy: tariff.energy,
+            grid: None,
+            grid_source: None,
+        }
+    }
+
+    /// Record of [`Self::inter_community_limits`] for `market`, given the same
+    /// `dynamic_grid`.
+    pub fn inter_community_record(
+        &self,
+        market: &MarketTopologySchema,
+        limits: PriceLimits,
+        dynamic_grid: Option<f64>,
+        now: u64,
+    ) -> MarketPriceLimitsSchema {
+        let tariff = self.components_at(DEFAULT_COMMUNITY, market.time_slot as u64);
+        let (grid, source) = match dynamic_grid {
+            Some(grid) => (grid, GridPriceSource::Dynamic),
+            None => (tariff.grid, GridPriceSource::Constant),
+        };
+        MarketPriceLimitsSchema {
+            market_id: market.market_id.clone(),
+            community_name: market.community_name.clone(),
+            time_slot: market.time_slot,
+            creation_time: now as u32,
+            min_rate: limits.min_rate,
+            max_rate: limits.max_rate,
+            injection: tariff.injection,
+            energy: tariff.energy,
+            grid: Some(grid),
+            grid_source: Some(source),
+        }
     }
 }

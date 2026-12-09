@@ -14,7 +14,7 @@
 //   - Measurements/forecasts: self-fetched by MeasurementForecastPanel.
 
 import { useEffect, useMemo, useState } from 'react';
-import { getOrders, getTradesResolved } from '../api/client';
+import { getOrders, getPriceLimits, getTradesResolved } from '../api/client';
 import type { MarketTopologySchema } from '../api/schema';
 import {
   assetOrderRows,
@@ -85,10 +85,15 @@ export default function AssetView({ markets, assetName, window }: Props) {
     setOrders({ loading: true, error: null, rows: [] });
     (async () => {
       try {
+        const limits = await getPriceLimits({
+          community_name: communityName,
+          start_time: window.start,
+          end_time: window.end,
+        });
         const results = await Promise.all(
           slots.map((s) =>
             getOrders({ market_id: s.market_id }).then((o) =>
-              assetOrderRows(o, s),
+              assetOrderRows(o, s, limits),
             ),
           ),
         );
@@ -106,7 +111,7 @@ export default function AssetView({ markets, assetName, window }: Props) {
     return () => {
       cancelled = true;
     };
-  }, [slots]);
+  }, [slots, communityName, window.start, window.end]);
 
   // Trades: one call for the window, filtered to the asset's area_hashes.
   useEffect(() => {

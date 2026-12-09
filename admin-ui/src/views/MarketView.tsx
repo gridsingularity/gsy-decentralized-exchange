@@ -10,13 +10,15 @@
 // community's set of market_ids (trade volume is tiny), group by time_slot.
 
 import { useEffect, useMemo, useState } from 'react';
-import { getTradesResolved } from '../api/client';
+import { getPriceLimits, getTradesResolved } from '../api/client';
 import type {
+  MarketPriceLimitsSchema,
   MarketTopologySchema,
   TradeCanonicalSchema,
 } from '../api/schema';
 import { perSlotAggregates } from '../lib/aggregate';
 import { formatSlot, type Window } from '../lib/time';
+import PriceLimitsTable from '../components/PriceLimitsTable';
 import SlotAggregatesTable from '../components/SlotAggregatesTable';
 import SlotBarChart, { type BarPoint } from '../components/SlotBarChart';
 import RawTradesTable from '../components/RawTradesTable';
@@ -90,6 +92,23 @@ export default function MarketView({
     };
   }, [marketIds, window.start, window.end]);
 
+  const [limits, setLimits] = useState<MarketPriceLimitsSchema[]>([]);
+  useEffect(() => {
+    let cancelled = false;
+    setLimits([]);
+    if (!communityName) return;
+    getPriceLimits({
+      community_name: communityName,
+      start_time: window.start,
+      end_time: window.end,
+    }).then((all) => {
+      if (!cancelled) setLimits(all.filter((l) => marketIds.has(l.market_id)));
+    });
+    return () => {
+      cancelled = true;
+    };
+  }, [communityName, marketIds, window.start, window.end]);
+
   const aggregates = useMemo(
     () => perSlotAggregates(state.trades),
     [state.trades],
@@ -141,6 +160,13 @@ export default function MarketView({
           </div>
         </dl>
       </header>
+
+      <h3>Price limits</h3>
+      <PriceLimitsTable
+        limits={limits}
+        aggregates={aggregates}
+        selectedSlot={selectedSlot}
+      />
 
       {state.loading && <Loading label="Loading trades…" />}
       {state.error && <ErrorNote error={state.error} />}
