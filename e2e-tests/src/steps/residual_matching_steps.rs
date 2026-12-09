@@ -24,8 +24,7 @@ const SELLER_AREA_ONE: &str = "sellerOne";
 const SELLER_AREA_TWO: &str = "sellerTwo";
 
 const BID_RATE: f64 = 0.3;
-/// Flat offer rate handed to `publish_orders`, matching the MIN_ORDER_RATE default
-/// that the offer ramp reaches at market close.
+/// Flat offer rate handed to `publish_orders`.
 const OFFER_RATE: f64 = 0.07;
 
 struct MatchedTrade {

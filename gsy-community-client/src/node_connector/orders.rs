@@ -214,8 +214,8 @@ pub fn create_inter_community_order(
 /// Turn forecasts into signed input orders.
 ///
 /// `bid_rate` and `offer_rate` are the two ends of the same time ramp, precomputed once
-/// per market slot by the caller (see [`calculate_order_rate`]): bids ramp
-/// `MIN_ORDER_RATE -> MAX_ORDER_RATE` and offers `MAX_ORDER_RATE -> MIN_ORDER_RATE`.
+/// per market slot by the caller (see [`calculate_order_rate`]): bids ramp from the
+/// market's price floor up to its ceiling and offers the other way.
 /// Both are prices per kWh and reach the chain as such in `energy_rate`.
 pub fn create_input_orders(
     forecasts: Vec<ForecastSchema>,

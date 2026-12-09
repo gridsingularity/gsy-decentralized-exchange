@@ -50,8 +50,7 @@ use subxt::utils::{AccountId32, H256};
 use tracing::info;
 
 const BID_RATE: f64 = 0.3;
-/// Flat offer rate handed to `publish_orders`, matching the MIN_ORDER_RATE default that the
-/// offer ramp reaches at market close (same as the PV-penalty scenario).
+/// Flat offer rate handed to `publish_orders` (same as the PV-penalty scenario).
 const OFFER_RATE: f64 = 0.07;
 /// Demand forecaster fixed confidence (see manager.rs `DEMAND_FORECAST_CONFIDENCE`).
 const DEMAND_FORECAST_CONFIDENCE: f64 = 0.9;

@@ -13,8 +13,7 @@ async fn submit_bid(world: &mut MyWorld, user_name: String) {
 	let node_url =
 		std::env::var("GSY_NODE_URL").unwrap_or_else(|_| "ws://127.0.0.1:9944".to_string());
 
-	// Bids price at the flat 0.3, offers at 0.07 (the MIN_ORDER_RATE default the offer ramp
-	// reaches at market close).
+	// Bids price at the flat 0.3, offers at 0.07.
 	publish_orders(node_url, vec![world.bid_forecast.clone().unwrap()],
 				   world.topology_schema.clone().unwrap(), 0.3, 0.07, &user)
 		.await

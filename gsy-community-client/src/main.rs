@@ -13,7 +13,7 @@ use gsy_community_client::node_connector::orders::{
     remove_orders,
 };
 use gsy_community_client::node_connector::signer::trader_keypair;
-use gsy_community_client::tariffs::{PriceLimits, StaticTariff};
+use gsy_community_client::tariffs::{DynamicTariffClient, PriceLimits, StaticTariff};
 use gsy_community_client::offchain_storage_connector::adapter::{
     AreaMarketInfoAdapter, deterministic_areas, deterministic_community_uuid,
     plan_residual_replacement,
@@ -53,6 +53,8 @@ struct AppState {
     metering_points: Arc<RwLock<Option<MeteringPointSet>>>,
     /// The constant tariff the order price limits are derived from.
     tariff: Arc<StaticTariff>,
+    /// The grid price per delivery slot that sets the inter-community ceiling.
+    dynamic_tariff: DynamicTariffClient,
 }
 
 /// The tariff, or a panic at startup: without it, or without an entry for the current year,
@@ -87,16 +89,18 @@ impl AppState {
             "OFFCHAIN_STORAGE_URL",
             "http://gsy-orderbook:8080".to_string(),
         )));
+        let client = Client::builder()
+            .timeout(Duration::from_secs(
+                CommunityClientConstants.HTTP_REQUEST_TIMEOUT_SEC,
+            ))
+            .connect_timeout(Duration::from_secs(
+                CommunityClientConstants.HTTP_CONNECT_TIMEOUT_SEC,
+            ))
+            .build()
+            .expect("Failed to build topology HTTP client");
         AppState {
-            client: Client::builder()
-                .timeout(Duration::from_secs(
-                    CommunityClientConstants.HTTP_REQUEST_TIMEOUT_SEC,
-                ))
-                .connect_timeout(Duration::from_secs(
-                    CommunityClientConstants.HTTP_CONNECT_TIMEOUT_SEC,
-                ))
-                .build()
-                .expect("Failed to build topology HTTP client"),
+            dynamic_tariff: DynamicTariffClient::new(client.clone(), None),
+            client,
             api_adapter,
             measurements: MeasurementsManager::new(),
             forecasts_manager: ForecastsManager::new(),
@@ -527,6 +531,8 @@ impl AppState {
             let window_start = *open_timeslots.iter().min().expect("non-empty");
             let window_end = *open_timeslots.iter().max().expect("non-empty");
 
+            self.dynamic_tariff.refresh(now, &self.tariff).await;
+
             let markets_per_timeslot = TopologyManager::new(&self.client, &self.api_adapter)
                 .get_for_timeslots(&open_timeslots)
                 .await;
@@ -546,8 +552,17 @@ impl AppState {
 
             for (timeslot, markets) in markets_per_timeslot {
                 let (open_time, close_time) = GlobalConstants.spot_market_window(timeslot);
-                // No dynamic grid price yet: the ceiling uses the constant tariff's.
-                let inter_community_rates = match self.tariff.inter_community_limits(timeslot, None)
+                let dynamic_grid = self.dynamic_tariff.grid_at(timeslot);
+                if dynamic_grid.is_none() && self.dynamic_tariff.is_enabled() {
+                    warn!(
+                        "No dynamic grid price for delivery {}; the inter-community ceiling \
+                         uses the constant tariff",
+                        timeslot
+                    );
+                }
+                let inter_community_rates = match self
+                    .tariff
+                    .inter_community_limits(timeslot, dynamic_grid)
                 {
                     Ok(limits) => {
                         let (bid_rate, offer_rate) =

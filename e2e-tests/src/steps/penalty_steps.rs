@@ -31,8 +31,7 @@ const PV_AREA: &str = "PvPenaltyCommunity_pv";
 const METER_A: &str = "PvPenaltyCommunity_meter_a";
 const METER_B: &str = "PvPenaltyCommunity_meter_b";
 const BID_RATE: f64 = 0.3;
-/// Flat offer rate handed to `publish_orders`, matching the MIN_ORDER_RATE default
-/// that the offer ramp reaches at market close.
+/// Flat offer rate handed to `publish_orders`.
 const OFFER_RATE: f64 = 0.07;
 /// Demand forecaster fixed confidence (see manager.rs `DEMAND_FORECAST_CONFIDENCE`).
 const DEMAND_FORECAST_CONFIDENCE: f64 = 0.9;

@@ -258,8 +258,8 @@ mod tests {
         }
     }
 
-    /// The offer ramp is the plain default range run backwards: MAX_ORDER_RATE at market
-    /// open down to MIN_ORDER_RATE at close, symmetric with the bid ramp. This is what
+    /// The offer ramp is the price range run backwards: the ceiling at market open down
+    /// to the floor at close, symmetric with the bid ramp. This is what
     /// `main.rs` precomputes and hands to `create_input_orders` as `offer_rate`.
     #[test]
     fn test_offer_ramp_runs_from_max_down_to_min() {

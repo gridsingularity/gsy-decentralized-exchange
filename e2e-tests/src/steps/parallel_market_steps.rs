@@ -191,8 +191,7 @@ async fn submit_parallel_orders(world: &mut MyWorld) {
 	let seller = world.users.get("bob").unwrap().clone();
 
 	for community in world.community_markets.clone() {
-		// Bids price at the flat 0.3, offers at 0.07 (the MIN_ORDER_RATE default the offer
-		// ramp reaches at market close).
+		// Bids price at the flat 0.3, offers at 0.07.
 		publish_orders(
 			node_url.clone(),
 			vec![community.bid_forecast.clone()],

@@ -46,10 +46,6 @@ pub struct Constants {
     /// to return from `start_time` (48h). Only used for logging/metrics; never sent to the
     /// forecaster, which returns its own fixed forward window regardless.
     pub FORECAST_INGEST_HORIZON_SEC: u64,
-    /// Lower bound of the order price range, in currency units per kWh.
-    pub MIN_ORDER_RATE: f64,
-    /// Upper bound of the order price range, in currency units per kWh.
-    pub MAX_ORDER_RATE: f64,
     /// Risk appetite for offer-energy commitment, in [-1.0, +1.0]. The committed energy
     /// is `max(0, F + side_sign * s * (q95 - q5) / 2)`, where `side_sign` is fixed per
     /// market side by the client. On the uniform scale shared with `BID_RISK_FACTOR`:
@@ -128,6 +124,10 @@ pub struct Constants {
     /// Path of the tariff file (see `tariffs/aem_standard.json` for the format). Empty uses
     /// the tariff compiled into the binary; a mounted file adds a year without a rebuild.
     pub TARIFF_FILE: String,
+    /// Endpoint of AEM's dynamic tariff, whose grid price sets the ceiling of the
+    /// inter-community market per delivery slot. Empty disables it: the ceiling then uses
+    /// the constant tariff's grid component in every slot.
+    pub AEM_DYNAMIC_TARIFF_URL: String,
 }
 
 impl Constants {
@@ -173,8 +173,6 @@ impl Constants {
             ORDER_RESUBMISSION_INTERVAL_SEC: read_env_or("ORDER_RESUBMISSION_INTERVAL_SEC", 300),
             FORECAST_INGEST_INTERVAL_SEC: read_env_or("FORECAST_INGEST_INTERVAL_SEC", 3600),
             FORECAST_INGEST_HORIZON_SEC: read_env_or("FORECAST_INGEST_HORIZON_SEC", 172_800),
-            MIN_ORDER_RATE: read_env_or("MIN_ORDER_RATE", 0.07),
-            MAX_ORDER_RATE: read_env_or("MAX_ORDER_RATE", 0.30),
             OFFER_RISK_FACTOR: read_env_or("OFFER_RISK_FACTOR", -1.0),
             BID_RISK_FACTOR: read_env_or("BID_RISK_FACTOR", -1.0),
             PV_SPREAD_NORM: read_env_or("PV_SPREAD_NORM", 1.0),
@@ -203,6 +201,10 @@ impl Constants {
             MEASUREMENT_MISSING_AFTER_SEC: read_env_or("MEASUREMENT_MISSING_AFTER_SEC", 79_200u64),
             METERING_POINT_OVERRIDES: read_env_or("METERING_POINT_OVERRIDES", "".to_string()),
             TARIFF_FILE: read_env_or("TARIFF_FILE", "".to_string()),
+            AEM_DYNAMIC_TARIFF_URL: read_env_or(
+                "AEM_DYNAMIC_TARIFF_URL",
+                "https://servizi.aemsa.ch/tariffe".to_string(),
+            ),
         }
     }
 }
