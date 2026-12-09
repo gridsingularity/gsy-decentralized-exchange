@@ -1,4 +1,5 @@
 use super::static_tariff::{StaticTariff, DEFAULT_COMMUNITY};
+use crate::node_connector::orders::calculate_order_rate;
 use anyhow::{bail, Result};
 
 /// Price range of a market's orders for one delivery slot, in currency per kWh. Bids ramp
@@ -20,6 +21,22 @@ impl PriceLimits {
             bail!("price floor {min_rate} is not below the ceiling {max_rate}");
         }
         Ok(Self { min_rate, max_rate })
+    }
+
+    /// The `(bid, offer)` rates at `now` of a slot whose market window is
+    /// `[open_time, close_time]`: bids ramp up from the floor, offers down from the ceiling.
+    pub fn rates_at(&self, now: u64, open_time: u64, close_time: u64) -> (f64, f64) {
+        let rate = |increasing| {
+            calculate_order_rate(
+                self.min_rate,
+                self.max_rate,
+                now,
+                open_time,
+                close_time,
+                increasing,
+            )
+        };
+        (rate(true), rate(false))
     }
 }
 

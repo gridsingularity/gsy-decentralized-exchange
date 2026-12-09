@@ -214,3 +214,56 @@ fn inter_community_limits_reject_an_unusable_grid_price() {
     assert!(tariff.inter_community_limits(slot, Some(f64::NAN)).is_err());
     assert!(tariff.inter_community_limits(slot, Some(0.0)).is_ok());
 }
+
+#[test]
+fn rates_ramp_towards_each_other_over_the_market_window() {
+    let delivery = zurich(2026, 12, 9, 13, 0);
+    let (open, close) = (delivery - 180 * 60, delivery - 60 * 60);
+    let limits = StaticTariff::bundled()
+        .unwrap()
+        .intra_community_limits("LugaggiaInnovationCommunity", delivery)
+        .unwrap();
+
+    let (bid, offer) = limits.rates_at(open, open, close);
+    assert_close(bid, 0.06, "bid at open");
+    assert_close(offer, 0.1240, "offer at open");
+
+    let (bid, offer) = limits.rates_at(open + 30 * 60, open, close);
+    assert_close(bid, 0.076, "bid after a quarter of the window");
+    assert_close(offer, 0.108, "offer after a quarter of the window");
+
+    let (bid, offer) = limits.rates_at((open + close) / 2, open, close);
+    assert_close(bid, 0.092, "bid midway");
+    assert_close(offer, 0.092, "offer midway");
+
+    let (bid, offer) = limits.rates_at(close, open, close);
+    assert_close(bid, 0.1240, "bid at close");
+    assert_close(offer, 0.06, "offer at close");
+}
+
+#[test]
+fn rates_stay_within_the_limits_outside_the_market_window() {
+    let delivery = zurich(2026, 12, 9, 13, 0);
+    let (open, close) = (delivery - 180 * 60, delivery - 60 * 60);
+    let limits = StaticTariff::bundled().unwrap().inter_community_limits(delivery, Some(0.0894)).unwrap();
+
+    assert_eq!(limits.rates_at(open - 600, open, close), (limits.min_rate, limits.max_rate));
+    assert_eq!(limits.rates_at(close + 600, open, close), (limits.max_rate, limits.min_rate));
+}
+
+/// The inter-community market opens with a wider range than a community's own market, so at
+/// any moment its offers ask at least as much and its bids start from the same floor.
+#[test]
+fn inter_community_rates_sit_above_the_intra_community_ones() {
+    let tariff = StaticTariff::bundled().unwrap();
+    let delivery = zurich(2026, 12, 9, 13, 0);
+    let (open, close) = (delivery - 180 * 60, delivery - 60 * 60);
+    let intra = tariff.intra_community_limits("GaramèDistrict", delivery).unwrap();
+    let inter = tariff.inter_community_limits(delivery, Some(0.0302)).unwrap();
+
+    for now in (open..=close).step_by(300) {
+        let (intra_bid, intra_offer) = intra.rates_at(now, open, close);
+        let (inter_bid, inter_offer) = inter.rates_at(now, open, close);
+        assert!(inter_bid >= intra_bid && inter_offer >= intra_offer, "at {now}");
+    }
+}

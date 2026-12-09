@@ -27,15 +27,13 @@ fn offline_client() -> DynamicTariffClient {
     DynamicTariffClient::new(Client::new(), Some(String::new()))
 }
 
-/// A stand-in for the AEM endpoint: serves the recorded 2026-12-09 response to a request
-/// for that day and "416 Data range not available" to any other, as the real one does for a
+/// A stand-in for the AEM endpoint: serves `published` to a request for 2026-12-09 and "416 Data range not available" to any other, as the real one does for a
 /// day that is not published yet. Returns its URL and the request targets it received.
-async fn aem_server() -> (String, Arc<Mutex<Vec<String>>>) {
+async fn aem_server_with(published: String) -> (String, Arc<Mutex<Vec<String>>>) {
     let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
     let url = format!("http://{}/tariffe", listener.local_addr().unwrap());
     let requests = Arc::new(Mutex::new(Vec::new()));
     let seen = requests.clone();
-    let published = fixture("2026-12-09");
     tokio::spawn(async move {
         loop {
             let (mut socket, _) = listener.accept().await.unwrap();
@@ -60,6 +58,11 @@ async fn aem_server() -> (String, Arc<Mutex<Vec<String>>>) {
         }
     });
     (url, requests)
+}
+
+/// The stand-in endpoint with the recorded 2026-12-09 response.
+async fn aem_server() -> (String, Arc<Mutex<Vec<String>>>) {
+    aem_server_with(fixture("2026-12-09")).await
 }
 
 #[test]
@@ -235,4 +238,42 @@ async fn days_before_yesterday_are_dropped() {
 
     client.refresh(zurich(2026, 12, 11, 12, 0), &tariff).await;
     assert_eq!(client.grid_at(zurich(2026, 12, 9, 12, 0)), None);
+}
+
+/// A day that arrives with quarter-hours missing keeps what it has, leaves the rest on the
+/// fallback and is asked for again an hour later.
+#[tokio::test]
+async fn incomplete_day_is_used_and_fetched_again() {
+    let tariff = StaticTariff::bundled().unwrap();
+    let mut response: serde_json::Value = serde_json::from_str(&fixture("2026-12-09")).unwrap();
+    response["dynamic_prices"].as_array_mut().unwrap().truncate(92);
+    let (url, requests) = aem_server_with(response.to_string()).await;
+    let client = DynamicTariffClient::new(Client::new(), Some(url));
+
+    client.refresh(zurich(2026, 12, 9, 12, 0), &tariff).await;
+    assert_eq!(client.grid_at(zurich(2026, 12, 9, 22, 45)), Some(0.0302));
+    assert_eq!(client.grid_at(zurich(2026, 12, 9, 23, 0)), None);
+
+    client.refresh(zurich(2026, 12, 9, 12, 30), &tariff).await;
+    assert_eq!(requests.lock().unwrap().len(), 1);
+    client.refresh(zurich(2026, 12, 9, 13, 0), &tariff).await;
+    assert_eq!(requests.lock().unwrap().len(), 2);
+}
+
+/// A failed attempt is not repeated on every order-loop tick.
+#[tokio::test]
+async fn failed_fetch_is_retried_after_an_hour() {
+    let tariff = StaticTariff::bundled().unwrap();
+    let (url, requests) = aem_server().await;
+    let client = DynamicTariffClient::new(Client::new(), Some(url));
+
+    // 2026-12-10 is not published on the stand-in server.
+    client.refresh(zurich(2026, 12, 10, 9, 0), &tariff).await;
+    client.refresh(zurich(2026, 12, 10, 9, 5), &tariff).await;
+    client.refresh(zurich(2026, 12, 10, 9, 55), &tariff).await;
+    assert_eq!(requests.lock().unwrap().len(), 1);
+
+    client.refresh(zurich(2026, 12, 10, 10, 0), &tariff).await;
+    assert_eq!(requests.lock().unwrap().len(), 2);
+    assert_eq!(client.grid_at(zurich(2026, 12, 10, 9, 0)), None);
 }

@@ -9,11 +9,10 @@ use gsy_community_client::external_measurements::metering_points::{
 };
 use gsy_community_client::inter_community::{demand_coverage, eligible_inter_community};
 use gsy_community_client::node_connector::orders::{
-    calculate_order_rate, create_inter_community_order, publish_input_orders, publish_orders,
-    remove_orders,
+    create_inter_community_order, publish_input_orders, publish_orders, remove_orders,
 };
 use gsy_community_client::node_connector::signer::trader_keypair;
-use gsy_community_client::tariffs::{DynamicTariffClient, PriceLimits, StaticTariff};
+use gsy_community_client::tariffs::{DynamicTariffClient, StaticTariff};
 use gsy_community_client::offchain_storage_connector::adapter::{
     AreaMarketInfoAdapter, deterministic_areas, deterministic_community_uuid,
     plan_residual_replacement,
@@ -67,21 +66,6 @@ fn load_tariff() -> StaticTariff {
     tariff
 }
 
-/// The bid and offer rates at `now` of a slot whose market window is
-/// `[open_time, close_time]`: bids ramp up from the floor, offers down from the ceiling.
-fn ramp_rates(limits: PriceLimits, now: u64, open_time: u64, close_time: u64) -> (f64, f64) {
-    let rate = |increasing| {
-        calculate_order_rate(
-            limits.min_rate,
-            limits.max_rate,
-            now,
-            open_time,
-            close_time,
-            increasing,
-        )
-    };
-    (rate(true), rate(false))
-}
 
 impl AppState {
     fn new() -> Self {
@@ -565,8 +549,7 @@ impl AppState {
                     .inter_community_limits(timeslot, dynamic_grid)
                 {
                     Ok(limits) => {
-                        let (bid_rate, offer_rate) =
-                            ramp_rates(limits, now, open_time, close_time);
+                        let (bid_rate, offer_rate) = limits.rates_at(now, open_time, close_time);
                         info!(
                             "Inter-community market, delivery {}: limits {:.4}..{:.4}, bid \
                              rate {:.4}, offer rate {:.4}",
@@ -670,7 +653,7 @@ impl AppState {
                     {
                         Ok(limits) => {
                             let (bid_rate, offer_rate) =
-                                ramp_rates(limits, now, open_time, close_time);
+                                limits.rates_at(now, open_time, close_time);
                             info!(
                                 "Community {}, delivery {}: limits {:.4}..{:.4}, bid rate \
                                  {:.4}, offer rate {:.4}",
