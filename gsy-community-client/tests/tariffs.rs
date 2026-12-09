@@ -1,6 +1,6 @@
 use chrono::TimeZone;
 use chrono_tz::Europe::Zurich;
-use gsy_community_client::tariffs::{delivery_year, StaticTariff, TariffComponents};
+use gsy_community_client::tariffs::{delivery_year, PriceLimits, StaticTariff, TariffComponents};
 use std::collections::HashMap;
 
 fn zurich(year: i32, month: u32, day: u32, hour: u32, minute: u32) -> u64 {
@@ -143,4 +143,74 @@ fn tariff_file_is_read_from_a_path() {
     let path = format!("{}/tariffs/aem_standard.json", env!("CARGO_MANIFEST_DIR"));
     assert_eq!(StaticTariff::from_file(&path).unwrap(), StaticTariff::bundled().unwrap());
     assert!(StaticTariff::from_file("/nonexistent/tariff.json").is_err());
+}
+
+#[test]
+fn intra_community_limits_run_from_injection_to_energy() {
+    let tariff = StaticTariff::bundled().unwrap();
+
+    assert_eq!(
+        tariff.intra_community_limits("GaramèDistrict", zurich(2026, 12, 9, 12, 0)).unwrap(),
+        PriceLimits { min_rate: 0.06, max_rate: 0.1240 }
+    );
+    assert_eq!(
+        tariff.intra_community_limits("GaramèDistrict", zurich(2027, 1, 1, 0, 0)).unwrap(),
+        PriceLimits { min_rate: 0.06, max_rate: 0.1195 }
+    );
+}
+
+#[test]
+fn intra_community_limits_use_the_community_entry() {
+    let tariff = StaticTariff::from_json(
+        r#"{ "2026": {
+            "default": { "energy": 0.12, "grid": 0.09, "taxes": 0.05, "injection": 0.06 },
+            "GaramèDistrict": { "energy": 0.20, "grid": 0.10, "taxes": 0.05, "injection": 0.08 }
+        } }"#,
+    )
+    .unwrap();
+    let slot = zurich(2026, 3, 1, 8, 0);
+
+    assert_eq!(
+        tariff.intra_community_limits("GaramèDistrict", slot).unwrap(),
+        PriceLimits { min_rate: 0.08, max_rate: 0.20 }
+    );
+    assert_eq!(
+        tariff.intra_community_limits("ArenaInnovationCommunity", slot).unwrap(),
+        PriceLimits { min_rate: 0.06, max_rate: 0.12 }
+    );
+}
+
+#[test]
+fn inter_community_ceiling_adds_the_dynamic_grid_price() {
+    let tariff = StaticTariff::bundled().unwrap();
+    let slot = zurich(2026, 12, 9, 18, 0);
+
+    let limits = tariff.inter_community_limits(slot, Some(0.1647)).unwrap();
+    assert_eq!(limits.min_rate, 0.06);
+    assert_close(limits.max_rate, 0.2887, "evening peak");
+
+    let limits = tariff.inter_community_limits(slot, Some(0.0302)).unwrap();
+    assert_close(limits.max_rate, 0.1542, "night");
+}
+
+#[test]
+fn inter_community_ceiling_falls_back_to_the_standard_grid_price() {
+    let tariff = StaticTariff::bundled().unwrap();
+
+    let limits = tariff.inter_community_limits(zurich(2026, 12, 9, 18, 0), None).unwrap();
+    assert_eq!(limits.min_rate, 0.06);
+    assert_close(limits.max_rate, 0.2210, "2026");
+
+    let limits = tariff.inter_community_limits(zurich(2027, 1, 1, 0, 0), None).unwrap();
+    assert_close(limits.max_rate, 0.2140, "2027");
+}
+
+#[test]
+fn inter_community_limits_reject_an_unusable_grid_price() {
+    let tariff = StaticTariff::bundled().unwrap();
+    let slot = zurich(2026, 12, 9, 18, 0);
+
+    assert!(tariff.inter_community_limits(slot, Some(-0.01)).is_err());
+    assert!(tariff.inter_community_limits(slot, Some(f64::NAN)).is_err());
+    assert!(tariff.inter_community_limits(slot, Some(0.0)).is_ok());
 }

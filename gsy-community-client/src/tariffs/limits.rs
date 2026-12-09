@@ -1,0 +1,55 @@
+use super::static_tariff::{StaticTariff, DEFAULT_COMMUNITY};
+use anyhow::{bail, Result};
+
+/// Price range of a market's orders for one delivery slot, in currency per kWh. Bids ramp
+/// from `min_rate` up to `max_rate` and offers the other way.
+#[derive(Debug, Clone, Copy, PartialEq)]
+pub struct PriceLimits {
+    pub min_rate: f64,
+    pub max_rate: f64,
+}
+
+impl PriceLimits {
+    /// A reversed or empty range would start bids at or above offers, so it is an error and
+    /// the caller publishes no orders for that market and slot.
+    fn new(min_rate: f64, max_rate: f64) -> Result<Self> {
+        if !min_rate.is_finite() || !max_rate.is_finite() || min_rate < 0.0 {
+            bail!("price limits must be finite and non-negative, got {min_rate}..{max_rate}");
+        }
+        if min_rate >= max_rate {
+            bail!("price floor {min_rate} is not below the ceiling {max_rate}");
+        }
+        Ok(Self { min_rate, max_rate })
+    }
+}
+
+impl StaticTariff {
+    /// Energy-only range of a community's own market: from the injection price, so a
+    /// producer is never worse off than feeding into the grid, to the tariff's energy price,
+    /// so a consumer never pays more for the energy than the utility charges.
+    pub fn intra_community_limits(
+        &self,
+        community_name: &str,
+        time_slot: u64,
+    ) -> Result<PriceLimits> {
+        let tariff = self.components_at(community_name, time_slot);
+        PriceLimits::new(tariff.injection, tariff.energy)
+    }
+
+    /// Range of the inter-community market, whose price carries the grid transport between
+    /// the communities: the ceiling is the energy price plus the grid component.
+    /// `dynamic_grid` is the dynamic tariff's grid price of the slot; without it the
+    /// constant tariff's grid component is used.
+    pub fn inter_community_limits(
+        &self,
+        time_slot: u64,
+        dynamic_grid: Option<f64>,
+    ) -> Result<PriceLimits> {
+        let tariff = self.components_at(DEFAULT_COMMUNITY, time_slot);
+        let grid = dynamic_grid.unwrap_or(tariff.grid);
+        if !grid.is_finite() || grid < 0.0 {
+            bail!("grid price must be finite and non-negative, got {grid}");
+        }
+        PriceLimits::new(tariff.injection, tariff.energy + grid)
+    }
+}
