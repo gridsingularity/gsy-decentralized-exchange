@@ -37,6 +37,17 @@ function actorId(seed: string): string {
   return ethers.dataSlice(ethers.keccak256(ethers.toUtf8Bytes(seed)), 0, 16);
 }
 
+// Exercise the longest membership scan without using artificially zero-padded IDs.
+function partnerList(counterparty: string, count: number): string[] {
+  if (!count) return [];
+  const others: string[] = [];
+  for (let i = 0; others.length < count - 1; i++) {
+    const owner = actorId(`gas:other-owner-${i}`);
+    if (owner < counterparty) others.push(owner);
+  }
+  return [...others.sort(), counterparty];
+}
+
 function entityId(): string {
   return `0x${randomUUID().replace(/-/g, "")}`;
 }
@@ -320,6 +331,7 @@ function writeReports(
     "- `submitMatches(Match[N])` rows are measured for `GAS_REPORT_MATCH_BATCH_SIZES` values; prerequisite dummy order placements are reported as separate mutating calls.",
     "- Standard (matchType=0) and preferred (matchType=1: buyer-only, seller-only, reciprocal) batches each fill 100000 of a 100000 bid and a 150000 offer per match, at price 12000. Each match includes on-chain creation of a 50000 residual offer.",
     "- Preferred benchmarks set both effective rates to 12000. The counterpart without a preferred partner uses its normal rate when no preferred rate is supplied. Differences include calldata and storage access costs, not just validation instructions.",
+    "- Partner-count samples use one preferred match, PV or hydro on the bid, and hydro on the offer. Both orders list the same number of partners; the counterparty is last in each sorted list. At zero partners the source alone qualifies. These sample sizes are not protocol limits.",
     "- Direct `fillOrder` rows use a benchmark-only matching role. Production `submitMatches` rows already include these internal calls; do not add their gas again when estimating a trade.",
     "- Totals include all benchmark fixtures and alternative cases, not the cost of a single production deployment/trading workflow. Local fees are illustrative, not remote-network price estimates.",
     "- Mainnet/Volta values depend on live gas price at execution time.",
@@ -787,25 +799,34 @@ export async function main() {
     );
   }
 
-  for (const preference of ["buyer-only", "seller-only", "reciprocal"]) {
-    for (const batchSize of matchBatchSizes) {
+  const preferences = [
+    { name: "buyer-only", buyer: [sellerActor], seller: [], sources: 0 },
+    { name: "seller-only", buyer: [], seller: [buyerActor], sources: 0 },
+    { name: "reciprocal", buyer: [sellerActor], seller: [buyerActor], sources: 0 },
+    ...[0, 1, 8, 32].map(count => ({
+      name: `PV or hydro, ${count} partners per side`,
+      buyer: partnerList(sellerActor, count), seller: partnerList(buyerActor, count), sources: 2 | 4,
+    })),
+  ];
+  for (const { name: preference, buyer, seller, sources } of preferences) {
+    for (const batchSize of sources ? [1] : matchBatchSizes) {
       const matches = [];
       for (let index = 0; index < batchSize; index++) {
-        const buyerPrefers = preference !== "seller-only";
-        const sellerPrefers = preference !== "buyer-only";
         const bid = {
           ...bidOrder,
           orderId: entityId(),
-          energyRate: buyerPrefers ? bidOrder.energyRate : 12_000,
-          preferredTradingPartners: buyerPrefers ? [sellerActor] : [],
-          preferredEnergyRate: buyerPrefers ? 12_000 : 0,
+          energyRate: buyer.length || sources ? bidOrder.energyRate : 12_000,
+          preferredTradingPartners: buyer,
+          preferredEnergyRate: buyer.length || sources ? 12_000 : 0,
+          energySourceMask: sources,
         };
         const offer = {
           ...offerOrder,
           orderId: entityId(),
-          energyRate: sellerPrefers ? offerOrder.energyRate : 12_000,
-          preferredTradingPartners: sellerPrefers ? [buyerActor] : [],
-          preferredEnergyRate: sellerPrefers ? 12_000 : 0,
+          energyRate: seller.length || sources ? offerOrder.energyRate : 12_000,
+          preferredTradingPartners: seller,
+          preferredEnergyRate: seller.length || sources ? 12_000 : 0,
+          energyType: sources ? 3 : 0,
         };
         for (const [side, order] of [["bid", bid], ["offer", offer]] as const) {
           await recordTx(

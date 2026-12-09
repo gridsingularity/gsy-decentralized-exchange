@@ -165,6 +165,9 @@ Each match consumes a 100000 bid against a 150000 offer at price 12000 and
 registers a 50000 residual offer. Preferred cases use equal effective rates;
 the non-preferring side in a one-sided case falls back to its normal rate.
 All cases use unique orders; prerequisite placements are recorded separately.
+One additional single-match comparison uses 0, 1, 8 and 32 partners per side
+with the same two preferred sources. It includes a residual offer with inherited
+preferences. These are benchmark sizes, not order limits.
 Batch-size comparisons include storage and calldata costs, not only match-type
 validation. Direct `fillOrder` rows are isolated benchmarks: production
 `submitMatches` measurements already include those internal calls.

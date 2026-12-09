@@ -8,8 +8,8 @@ use gsy_community_client::node_connector::orders::publish_orders;
 use gsy_community_client::offchain_storage_connector::adapter::AreaMarketInfoAdapter;
 use primitives::db_api_schema::market::MarketSchema;
 use primitives::db_api_schema::orders::{
-    order_metadata_to_contract, DbAttributes, DbOrderSchema, DbRequirements, EnergyType,
-    OrderStatus,
+    energy_type_to_contract, order_metadata_to_contract, DbAttributes, DbOrderSchema, DbRequirements,
+    EnergyType, OrderStatus,
 };
 use primitives::db_api_schema::profiles::MeasurementSchema;
 use primitives::db_api_schema::trades::{DbTradeSchema, TradeStatus};
@@ -582,17 +582,25 @@ impl PreparedOrder {
     async fn wait_until_indexed(&self, world: &MyWorld) {
         let market = bytes16_to_uuid_string(self.params.2);
         let indexed_order = wait_for_order_in_market(world, &market, &self.id()).await;
-        assert_eq!(
-            indexed_order.requirements.as_ref(),
-            self.requirements.as_ref(),
-            "Listener-indexed requirements differ from the submitted on-chain requirements"
-        );
+        assert_indexed_requirements(indexed_order.requirements, self.requirements.clone());
         assert_eq!(
             indexed_order.attributes.as_ref(),
             self.attributes.as_ref(),
             "Listener-indexed attributes differ from the submitted on-chain attributes"
         );
     }
+}
+
+pub(super) fn assert_indexed_requirements(
+    actual: Option<DbRequirements>, expected: Option<DbRequirements>,
+) {
+    // The listener reconstructs these lists from sorted hashes and a bit mask, not input order.
+    let sorted = |mut req: DbRequirements| {
+        req.trading_partner_ids.sort_unstable();
+        req.energy_sources.sort_by_key(energy_type_to_contract);
+        req
+    };
+    assert_eq!(actual.map(sorted), expected.map(sorted), "Indexed order requirements changed");
 }
 
 #[when("compatible orders are submitted to different community markets")]
@@ -1673,6 +1681,24 @@ async fn verify_preferred_residual(
             assert_eq!(emitted_residual, [0u8; 16], "Fully filled {side} has an on-chain residual");
         }
     }
+}
+
+#[when("Bob offers biomass then hydro, Charlie offers cheaper PV, and Alice bids for PV or hydro from Charlie or Bob")]
+async fn submit_competing_preferred_offers(world: &mut MyWorld) {
+    let offer = |owner, rate, source| place_custom_order(
+        world, owner, false, 2.0, rate, None, Some(DbAttributes { energy_type: source }),
+    );
+    offer("bob", 8.0, EnergyType::Biomass).await;
+    let bob = offer("bob", 12.0, EnergyType::Hydro).await;
+    let charlie = offer("charlie", 9.0, EnergyType::Pv).await;
+    let bid = place_custom_order(world, "alice", true, 2.0, 20.0, Some(DbRequirements {
+        trading_partner_ids: vec!["charlie".into(), "bob".into()],
+        energy_sources: vec![EnergyType::Pv, EnergyType::Hydro],
+        preferred_energy_rate: Some(15.0),
+    }), None).await;
+    world.last_charlie_offer_order_id = Some(charlie);
+    world.preference_order_ids = Some((bid, bob));
+    mine_until_matching_block(world, matching_block_interval() as usize + 1).await;
 }
 
 #[when(expr = "a bid at {float} preferring {string} at {float} and an offer at {float} preferring {string} at {float} are submitted")]
