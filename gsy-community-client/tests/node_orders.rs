@@ -286,4 +286,32 @@ mod tests {
             (calculate_order_rate(MIN, MAX, close, open, close, true) - MAX).abs() < 1e-9
         );
     }
+
+    /// With the tariff limits the two ramps start at the injection price and the energy
+    /// price and cross halfway through the market window.
+    #[test]
+    fn test_ramps_between_the_tariff_limits() {
+        use gsy_community_client::tariffs::StaticTariff;
+
+        let delivery = 1_796_817_600;
+        let limits = StaticTariff::bundled()
+            .unwrap()
+            .intra_community_limits("LugaggiaInnovationCommunity", delivery)
+            .unwrap();
+        let (open, close) = (delivery - 180 * 60, delivery - 60 * 60);
+        let rate = |now, increasing| {
+            calculate_order_rate(limits.min_rate, limits.max_rate, now, open, close, increasing)
+        };
+
+        assert!((rate(open, true) - 0.06).abs() < 1e-9);
+        assert!((rate(open, false) - 0.1240).abs() < 1e-9);
+        assert!((rate(close, true) - 0.1240).abs() < 1e-9);
+        assert!((rate(close, false) - 0.06).abs() < 1e-9);
+
+        let midway = (open + close) / 2;
+        assert!((rate(midway, true) - 0.092).abs() < 1e-9);
+        assert!((rate(midway, false) - 0.092).abs() < 1e-9);
+        assert!(rate(midway - 60, true) < rate(midway - 60, false));
+        assert!(rate(midway + 60, true) > rate(midway + 60, false));
+    }
 }

@@ -13,6 +13,7 @@ use gsy_community_client::node_connector::orders::{
     remove_orders,
 };
 use gsy_community_client::node_connector::signer::trader_keypair;
+use gsy_community_client::tariffs::{PriceLimits, StaticTariff};
 use gsy_community_client::offchain_storage_connector::adapter::{
     AreaMarketInfoAdapter, deterministic_areas, deterministic_community_uuid,
     plan_residual_replacement,
@@ -50,6 +51,34 @@ struct AppState {
     /// The latest metering points, written by the measurement loop and read by the publish
     /// loop for the inter-community demand guard. `None` until the first set is built.
     metering_points: Arc<RwLock<Option<MeteringPointSet>>>,
+    /// The constant tariff the order price limits are derived from.
+    tariff: Arc<StaticTariff>,
+}
+
+/// The tariff, or a panic at startup: without it, or without an entry for the current year,
+/// no order could be priced.
+fn load_tariff() -> StaticTariff {
+    let tariff = StaticTariff::load().unwrap_or_else(|error| panic!("{error:#}"));
+    tariff
+        .ensure_covers(get_current_timestamp_in_secs())
+        .unwrap_or_else(|error| panic!("{error:#}"));
+    tariff
+}
+
+/// The bid and offer rates at `now` of a slot whose market window is
+/// `[open_time, close_time]`: bids ramp up from the floor, offers down from the ceiling.
+fn ramp_rates(limits: PriceLimits, now: u64, open_time: u64, close_time: u64) -> (f64, f64) {
+    let rate = |increasing| {
+        calculate_order_rate(
+            limits.min_rate,
+            limits.max_rate,
+            now,
+            open_time,
+            close_time,
+            increasing,
+        )
+    };
+    (rate(true), rate(false))
 }
 
 impl AppState {
@@ -80,6 +109,7 @@ impl AppState {
             trader: trader_keypair(&CommunityClientConstants.TRADER_SIGNER_SURI)
                 .unwrap_or_else(|error| panic!("{error}")),
             metering_points: Arc::new(RwLock::new(None)),
+            tariff: Arc::new(load_tariff()),
         }
     }
 
@@ -516,22 +546,27 @@ impl AppState {
 
             for (timeslot, markets) in markets_per_timeslot {
                 let (open_time, close_time) = GlobalConstants.spot_market_window(timeslot);
-                let bid_rate = calculate_order_rate(
-                    CommunityClientConstants.MIN_ORDER_RATE,
-                    CommunityClientConstants.MAX_ORDER_RATE,
-                    now,
-                    open_time,
-                    close_time,
-                    true,
-                );
-                let offer_rate = calculate_order_rate(
-                    CommunityClientConstants.MIN_ORDER_RATE,
-                    CommunityClientConstants.MAX_ORDER_RATE,
-                    now,
-                    open_time,
-                    close_time,
-                    false,
-                );
+                // No dynamic grid price yet: the ceiling uses the constant tariff's.
+                let inter_community_rates = match self.tariff.inter_community_limits(timeslot, None)
+                {
+                    Ok(limits) => {
+                        let (bid_rate, offer_rate) =
+                            ramp_rates(limits, now, open_time, close_time);
+                        info!(
+                            "Inter-community market, delivery {}: limits {:.4}..{:.4}, bid \
+                             rate {:.4}, offer rate {:.4}",
+                            timeslot, limits.min_rate, limits.max_rate, bid_rate, offer_rate
+                        );
+                        Some((bid_rate, offer_rate))
+                    }
+                    Err(e) => {
+                        error!(
+                            "No inter-community orders for delivery {}: {:#}",
+                            timeslot, e
+                        );
+                        None
+                    }
+                };
 
                 // Single inter-community market per timeslot, created outside the
                 // per-community loop (its id is community-independent).
@@ -614,6 +649,34 @@ impl AppState {
                         }
                     }
 
+                    let (bid_rate, offer_rate) = match self
+                        .tariff
+                        .intra_community_limits(&market.community_name, timeslot)
+                    {
+                        Ok(limits) => {
+                            let (bid_rate, offer_rate) =
+                                ramp_rates(limits, now, open_time, close_time);
+                            info!(
+                                "Community {}, delivery {}: limits {:.4}..{:.4}, bid rate \
+                                 {:.4}, offer rate {:.4}",
+                                market.community_name,
+                                timeslot,
+                                limits.min_rate,
+                                limits.max_rate,
+                                bid_rate,
+                                offer_rate
+                            );
+                            (bid_rate, offer_rate)
+                        }
+                        Err(e) => {
+                            error!(
+                                "No orders for community {} (delivery {}): {:#}",
+                                market.community_name, timeslot, e
+                            );
+                            continue;
+                        }
+                    };
+
                     let open_orders = self
                         .api_adapter
                         .get_orders_for_market(&market.market_id)
@@ -652,7 +715,9 @@ impl AppState {
                     }
                 }
 
-                if let Some(inter_market) = inter_market {
+                if let (Some(inter_market), Some((bid_rate, offer_rate))) =
+                    (inter_market, inter_community_rates)
+                {
                     self.publish_inter_community_orders(
                         &inter_market,
                         timeslot,
