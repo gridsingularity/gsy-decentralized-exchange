@@ -125,6 +125,9 @@ pub struct Constants {
     /// Asset-to-building overrides for the metering points, `ASSET=BUILDING,...`, in place
     /// of the asset's ontology location. The building must be in the asset's own site.
     pub METERING_POINT_OVERRIDES: String,
+    /// Path of the tariff file (see `tariffs/aem_standard.json` for the format). Empty uses
+    /// the tariff compiled into the binary; a mounted file adds a year without a rebuild.
+    pub TARIFF_FILE: String,
 }
 
 impl Constants {
@@ -199,6 +202,7 @@ impl Constants {
             MEASUREMENT_LOOKBACK_SEC: read_env_or("MEASUREMENT_LOOKBACK_SEC", 93_600u64),
             MEASUREMENT_MISSING_AFTER_SEC: read_env_or("MEASUREMENT_MISSING_AFTER_SEC", 79_200u64),
             METERING_POINT_OVERRIDES: read_env_or("METERING_POINT_OVERRIDES", "".to_string()),
+            TARIFF_FILE: read_env_or("TARIFF_FILE", "".to_string()),
         }
     }
 }

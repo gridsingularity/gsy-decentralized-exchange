@@ -1,0 +1,8 @@
+{
+  "2026": {
+    "default": { "energy": 0.1240, "grid": 0.0970, "taxes": 0.0525, "injection": 0.06 }
+  },
+  "2027": {
+    "default": { "energy": 0.1195, "grid": 0.0945, "taxes": 0.0507, "injection": 0.06 }
+  }
+}

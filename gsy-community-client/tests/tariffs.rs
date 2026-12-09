@@ -1,0 +1,146 @@
+use chrono::TimeZone;
+use chrono_tz::Europe::Zurich;
+use gsy_community_client::tariffs::{delivery_year, StaticTariff, TariffComponents};
+use std::collections::HashMap;
+
+fn zurich(year: i32, month: u32, day: u32, hour: u32, minute: u32) -> u64 {
+    Zurich
+        .with_ymd_and_hms(year, month, day, hour, minute, 0)
+        .unwrap()
+        .timestamp() as u64
+}
+
+/// The all-in price of one flow of an AEM tariff file, which holds 96 identical quarter-hour
+/// values per flow.
+fn aem_flow(file: &str, flow_prefix: &str) -> f64 {
+    let path = format!("{}/tests/fixtures/{file}", env!("CARGO_MANIFEST_DIR"));
+    let flows: HashMap<String, Vec<f64>> =
+        serde_json::from_str(&std::fs::read_to_string(path).unwrap()).unwrap();
+    let (name, values) = flows
+        .iter()
+        .find(|(name, _)| name.starts_with(flow_prefix))
+        .unwrap_or_else(|| panic!("{file} has no flow {flow_prefix}"));
+    assert_eq!(values.len(), 96, "{name}");
+    assert!(values.iter().all(|v| v == &values[0]), "{name} is not flat over the day");
+    values[0]
+}
+
+fn assert_close(actual: f64, expected: f64, what: &str) {
+    assert!((actual - expected).abs() < 1e-9, "{what}: {actual} != {expected}");
+}
+
+#[test]
+fn bundled_tariff_holds_the_aem_components() {
+    let tariff = StaticTariff::bundled().unwrap();
+
+    assert_eq!(
+        tariff.components_at("LugaggiaInnovationCommunity", zurich(2026, 12, 9, 12, 0)),
+        TariffComponents { energy: 0.1240, grid: 0.0970, taxes: 0.0525, injection: 0.06 }
+    );
+    assert_eq!(
+        tariff.components_at("LugaggiaInnovationCommunity", zurich(2027, 6, 1, 12, 0)),
+        TariffComponents { energy: 0.1195, grid: 0.0945, taxes: 0.0507, injection: 0.06 }
+    );
+}
+
+/// AEM delivers only all-in prices per flow; the bundled components must add up to them.
+#[test]
+fn bundled_components_reproduce_the_aem_flow_prices() {
+    let tariff = StaticTariff::bundled().unwrap();
+
+    for (year, file) in [(2026, "Pilot2_2026_CHF.json"), (2027, "Pilot2_2027_CHF.json")] {
+        let c = tariff.components_at("any", zurich(year, 6, 1, 12, 0));
+
+        assert_close(c.energy + c.grid + c.taxes, aem_flow(file, "source_electrical"), "grid import");
+        assert_close(
+            0.8 * c.energy + 0.6 * c.grid + c.taxes,
+            aem_flow(file, "pv_electrical"),
+            "community PV",
+        );
+        assert_close(
+            0.83 * c.energy + 0.6 * c.grid + 2.0 * c.taxes,
+            aem_flow(file, "battery_electrical"),
+            "community battery",
+        );
+        assert_close(c.injection, aem_flow(file, "bus_electrical").abs(), "injection");
+    }
+}
+
+/// Both instants fall on 2026-12-31 in UTC, so this pins the tariff year to Swiss local time.
+#[test]
+fn tariff_year_follows_the_zurich_calendar() {
+    let last_slot_of_2026 = zurich(2026, 12, 31, 23, 45);
+    let first_slot_of_2027 = zurich(2027, 1, 1, 0, 0);
+    assert_eq!(first_slot_of_2027 - last_slot_of_2026, 900);
+
+    assert_eq!(delivery_year(last_slot_of_2026), 2026);
+    assert_eq!(delivery_year(first_slot_of_2027), 2027);
+
+    let tariff = StaticTariff::bundled().unwrap();
+    assert_eq!(tariff.components_at("any", last_slot_of_2026).energy, 0.1240);
+    assert_eq!(tariff.components_at("any", first_slot_of_2027).energy, 0.1195);
+}
+
+#[test]
+fn community_entry_overrides_the_default() {
+    let tariff = StaticTariff::from_json(
+        r#"{ "2026": {
+            "default": { "energy": 0.12, "grid": 0.09, "taxes": 0.05, "injection": 0.06 },
+            "GaramèDistrict": { "energy": 0.20, "grid": 0.10, "taxes": 0.05, "injection": 0.08 }
+        } }"#,
+    )
+    .unwrap();
+    let slot = zurich(2026, 3, 1, 8, 0);
+
+    assert_eq!(tariff.components_at("GaramèDistrict", slot).energy, 0.20);
+    assert_eq!(tariff.components_at("GaramèDistrict", slot).injection, 0.08);
+    assert_eq!(tariff.components_at("LugaggiaInnovationCommunity", slot).energy, 0.12);
+}
+
+#[test]
+fn year_without_an_entry_uses_the_latest_year() {
+    let tariff = StaticTariff::bundled().unwrap();
+    let slot_2028 = zurich(2028, 2, 1, 8, 0);
+
+    assert_eq!(tariff.components_at("any", slot_2028).energy, 0.1195);
+    assert!(tariff.ensure_covers(slot_2028).is_err());
+    assert!(tariff.ensure_covers(zurich(2027, 2, 1, 8, 0)).is_ok());
+}
+
+#[test]
+fn malformed_tariff_files_are_rejected() {
+    let cases = [
+        ("no year", r#"{}"#),
+        (
+            "year without default",
+            r#"{ "2026": { "Lugaggia": { "energy": 0.12, "grid": 0.09, "taxes": 0.05, "injection": 0.06 } } }"#,
+        ),
+        (
+            "negative value",
+            r#"{ "2026": { "default": { "energy": 0.12, "grid": -0.09, "taxes": 0.05, "injection": 0.06 } } }"#,
+        ),
+        (
+            "injection not below energy",
+            r#"{ "2026": { "default": { "energy": 0.06, "grid": 0.09, "taxes": 0.05, "injection": 0.06 } } }"#,
+        ),
+        (
+            "missing component",
+            r#"{ "2026": { "default": { "energy": 0.12, "grid": 0.09, "taxes": 0.05 } } }"#,
+        ),
+        (
+            "unknown component",
+            r#"{ "2026": { "default": { "energy": 0.12, "grid": 0.09, "taxes": 0.05, "injection": 0.06, "vat": 0.08 } } }"#,
+        ),
+        ("year is not a number", r#"{ "next": { "default": { "energy": 0.12, "grid": 0.09, "taxes": 0.05, "injection": 0.06 } } }"#),
+    ];
+    for (name, json) in cases {
+        assert!(StaticTariff::from_json(json).is_err(), "{name} must be rejected");
+    }
+}
+
+#[test]
+fn tariff_file_is_read_from_a_path() {
+    let path = format!("{}/tariffs/aem_standard.json", env!("CARGO_MANIFEST_DIR"));
+    assert_eq!(StaticTariff::from_file(&path).unwrap(), StaticTariff::bundled().unwrap());
+    assert!(StaticTariff::from_file("/nonexistent/tariff.json").is_err());
+}
