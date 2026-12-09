@@ -21,7 +21,7 @@ import type {
   TradeCanonicalSchema,
   TradeStatus,
 } from '../api/schema';
-import { perKwhFromComponent, perKwhRate } from './aggregate';
+import { orderTotal, tradeTotal } from './aggregate';
 
 /** One per-slot identity of an asset, resolved from a single market. */
 export interface AssetSlot {
@@ -64,9 +64,10 @@ export interface AssetOrderRow {
   time_slot: number;
   side: 'Bid' | 'Offer';
   energy: number;
-  /** The component's TOTAL price (footgun #2), labelled "bid/offer total". */
-  energyRateTotal: number;
-  perKwh: number | null;
+  /** Price per kWh. */
+  energyRate: number;
+  /** `energyRate × energy`. */
+  total: number;
   status: OrderStatus;
 }
 
@@ -90,8 +91,8 @@ export function assetOrderRows(
       time_slot: slot.time_slot,
       side: o.order.type,
       energy: comp.energy,
-      energyRateTotal: comp.energy_rate,
-      perKwh: perKwhFromComponent(comp),
+      energyRate: comp.energy_rate,
+      total: orderTotal(comp),
       status: o.status,
     });
   }
@@ -110,7 +111,10 @@ export interface AssetTradeRow {
   /** The OTHER side's resolved asset name, or null when unresolvable. */
   counterpartyName: string | null;
   selected_energy: number;
-  perKwh: number | null;
+  /** Price per kWh. */
+  energyRate: number;
+  /** `energyRate × selected_energy`. */
+  total: number;
   status: TradeStatus;
 }
 
@@ -140,7 +144,8 @@ export function assetTradeRows(
       counterparty: role === 'Seller' ? t.buyer : t.seller,
       counterpartyName: role === 'Seller' ? t.buyer_name : t.seller_name,
       selected_energy: t.parameters.selected_energy,
-      perKwh: perKwhRate(t),
+      energyRate: t.parameters.energy_rate,
+      total: tradeTotal(t),
       status: t.status,
     });
   }

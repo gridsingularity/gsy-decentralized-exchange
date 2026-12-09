@@ -95,7 +95,7 @@ mod tests {
                     );
                     assert!((current_time - bid.bid_component.creation_time) < 1);
                     assert_eq!(bid.bid_component.time_slot, 456456);
-                    assert_eq!(bid.bid_component.energy_rate, 36000);
+                    assert_eq!(bid.bid_component.energy_rate, 3000);
                     assert_eq!(bid.bid_component.energy, 120000);
                 }
                 (InputOrder::Offer(offer), market) => {
@@ -111,8 +111,7 @@ mod tests {
                     assert!((current_time - offer.offer_component.creation_time) < 1);
                     assert_eq!(offer.offer_component.time_slot, 456456);
                     // The offer forecast carries confidence 0.1, which no longer affects
-                    // price: the total-price energy_rate is just
-                    //   1.0 kWh * offer_rate (0.07) * 10000 = 700.
+                    // price: energy_rate is the per-kWh rate, 0.07 * 10000 = 700.
                     assert_eq!(offer.offer_component.energy_rate, 700);
                     assert_eq!(offer.offer_component.energy, 10000);
                 }
@@ -196,8 +195,8 @@ mod tests {
         for order in input_orders {
             match order {
                 InputOrder::Bid(bid) => {
-                    // Bids are untouched: 12 * 0.3 * 10000 = 36000.
-                    assert_eq!(bid.bid_component.energy_rate, 36000);
+                    // Per-kWh rate: 0.3 * 10000, whatever the 12 kWh of energy.
+                    assert_eq!(bid.bid_component.energy_rate, 3000);
                     assert_eq!(bid.bid_component.energy, 120000);
                 }
                 InputOrder::Offer(offer) => {
@@ -206,8 +205,57 @@ mod tests {
                 }
             }
         }
-        // Both offers: 1.0 kWh * 0.07 * 10000 = 700, regardless of confidence.
+        // Both offers: 0.07 * 10000 = 700, regardless of confidence.
         assert_eq!(offer_rates, vec![700, 700]);
+    }
+
+    /// `energy_rate` is a price per kWh: the matching engine compares it between orders of
+    /// different sizes, so two orders at the same price must carry the same value.
+    #[test]
+    fn test_energy_rate_does_not_depend_on_order_energy() {
+        let hashes: Vec<String> = (0..4).map(|_| h256_to_string(H256::random())).collect();
+        let energies = [12.0, 0.5, -8.0, -0.25];
+        let forecasts: Vec<ForecastSchema> = hashes
+            .iter()
+            .zip(energies)
+            .enumerate()
+            .map(|(i, (hash, energy_kwh))| ForecastSchema {
+                area_uuid: format!("area{i}"),
+                area_hash: hash.clone(),
+                creation_time: 234234,
+                time_slot: 456456,
+                energy_kwh,
+                community_uuid: "community1".to_string(),
+                confidence: 1.0,
+            })
+            .collect();
+        let market = MarketTopologySchema {
+            creation_time: 345345,
+            time_slot: 456456,
+            market_id: h256_to_string(H256::random()),
+            community_uuid: "community1".to_string(),
+            community_name: "My Community".to_string(),
+            community_areas: hashes
+                .iter()
+                .enumerate()
+                .map(|(i, hash)| AreaTopologySchema {
+                    area_uuid: format!("area{i}"),
+                    area_type: AssetType::SMART_METER,
+                    area_hash: hash.clone(),
+                    name: format!("Area {i}"),
+                })
+                .collect(),
+        };
+
+        let input_orders = create_input_orders(forecasts, market, 0.1659, 0.2035, &dev::alice());
+        assert_eq!(input_orders.len(), 4);
+
+        for order in input_orders {
+            match order {
+                InputOrder::Bid(bid) => assert_eq!(bid.bid_component.energy_rate, 1659),
+                InputOrder::Offer(offer) => assert_eq!(offer.offer_component.energy_rate, 2035),
+            }
+        }
     }
 
     /// The offer ramp is the plain default range run backwards: MAX_ORDER_RATE at market

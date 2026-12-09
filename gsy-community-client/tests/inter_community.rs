@@ -80,7 +80,7 @@ mod tests {
                 assert_eq!(bid.bid_component.market_id, market_id);
                 assert_eq!(bid.bid_component.time_slot, TIME_SLOT);
                 assert_eq!(bid.bid_component.energy, 125000);
-                assert_eq!(bid.bid_component.energy_rate, 37500);
+                assert_eq!(bid.bid_component.energy_rate, 3000);
             }
             InputOrder::Offer(_) => panic!("expected a bid"),
         }
@@ -105,7 +105,7 @@ mod tests {
                 assert_eq!(offer.offer_component.market_id, market_id);
                 assert_eq!(offer.offer_component.time_slot, TIME_SLOT);
                 assert_eq!(offer.offer_component.energy, 30000);
-                assert_eq!(offer.offer_component.energy_rate, 2100);
+                assert_eq!(offer.offer_component.energy_rate, 700);
             }
             InputOrder::Bid(_) => panic!("expected an offer"),
         }

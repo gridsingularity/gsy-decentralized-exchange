@@ -1,9 +1,7 @@
 // Orders placed by a single asset, across the community's slots (Milestone 5).
 //
 // Rows are pre-filtered in AssetView: only orders whose bid/offer component
-// `area_uuid` equals that market's `area_hash` (footgun #1) reach here. The
-// `energy_rate` column is the component's TOTAL price (footgun #2); the per-kWh
-// column derives it as `energy_rate ÷ energy`.
+// `area_uuid` equals that market's `area_hash` (footgun #1) reach here.
 
 import type { AssetOrderRow } from '../lib/asset';
 import { formatSlot } from '../lib/time';
@@ -22,8 +20,8 @@ export default function AssetOrdersTable({ rows }: Props) {
   return (
     <div>
       <p className="caption muted">
-        <code>energy_rate</code> is the order's total price (energy×rate), not
-        per-kWh; the per-kWh column is <code>energy_rate ÷ energy</code>.
+        <code>energy_rate</code> is the price per kWh; the total is{' '}
+        <code>energy_rate × energy</code>.
       </p>
       <table className="data-table">
         <thead>
@@ -31,8 +29,8 @@ export default function AssetOrdersTable({ rows }: Props) {
             <th>Slot</th>
             <th>Side</th>
             <th className="num">Energy</th>
-            <th className="num">energy_rate (bid/offer total)</th>
-            <th className="num">per-kWh</th>
+            <th className="num">energy_rate (per kWh)</th>
+            <th className="num">Total</th>
             <th>Status</th>
           </tr>
         </thead>
@@ -50,10 +48,8 @@ export default function AssetOrdersTable({ rows }: Props) {
                 </span>
               </td>
               <td className="num">{r.energy}</td>
-              <td className="num">{r.energyRateTotal}</td>
-              <td className="num">
-                {r.perKwh === null ? '—' : r.perKwh.toFixed(4)}
-              </td>
+              <td className="num">{r.energyRate.toFixed(4)}</td>
+              <td className="num">{r.total.toFixed(4)}</td>
               <td>{r.status}</td>
             </tr>
           ))}

@@ -1,13 +1,11 @@
 // Raw (community-scoped) trades table with expandable rows.
 //
-// The `energy_rate` column is the BID'S TOTAL price (energy × rate), NOT a
-// per-kWh rate — see the caption. The per-kWh column derives it as
-// `energy_rate ÷ bid energy`; a large gap between the two is a debugging signal
-// that the trade's stored price was not rescaled to the traded energy.
+// `energy_rate` is the trade's price per kWh (its bid's rate); the total column is
+// `energy_rate × selected energy`.
 
 import { Fragment, useState } from 'react';
 import type { DbBid, DbOffer, TradeCanonicalSchema } from '../api/schema';
-import { perKwhRate } from '../lib/aggregate';
+import { tradeTotal } from '../lib/aggregate';
 import { formatSlot } from '../lib/time';
 import { truncate } from '../lib/format';
 
@@ -57,8 +55,8 @@ export default function RawTradesTable({ trades }: Props) {
   return (
     <div>
       <p className="caption muted">
-        <code>energy_rate</code> is the bid's total price (energy×rate), not
-        per-kWh; the per-kWh column is <code>energy_rate ÷ bid energy</code>.
+        <code>energy_rate</code> is the price per kWh (the bid's rate); the total
+        is <code>energy_rate × selected energy</code>.
       </p>
       <table className="data-table raw-trades">
         <thead>
@@ -69,15 +67,14 @@ export default function RawTradesTable({ trades }: Props) {
             <th>Seller</th>
             <th>Buyer</th>
             <th className="num">Sel. energy</th>
-            <th className="num">energy_rate (bid total)</th>
-            <th className="num">per-kWh</th>
+            <th className="num">energy_rate (per kWh)</th>
+            <th className="num">Total</th>
             <th>Status</th>
           </tr>
         </thead>
         <tbody>
           {sorted.map((t) => {
             const isOpen = expanded.has(t.trade_uuid);
-            const perKwh = perKwhRate(t);
             return (
               <Fragment key={t.trade_uuid}>
                 <tr
@@ -95,9 +92,7 @@ export default function RawTradesTable({ trades }: Props) {
                   </td>
                   <td className="num">{t.parameters.selected_energy}</td>
                   <td className="num">{t.parameters.energy_rate}</td>
-                  <td className="num">
-                    {perKwh === null ? '—' : perKwh.toFixed(4)}
-                  </td>
+                  <td className="num">{tradeTotal(t).toFixed(4)}</td>
                   <td>{t.status}</td>
                 </tr>
                 {isOpen && (

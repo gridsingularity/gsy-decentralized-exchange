@@ -211,7 +211,7 @@ services:
         "${GSY_NODE_PORT:-9944}",
         "30",
         "3600",
-        "0.10",
+        "0.05",
       ]
 
   gsy-community-client:

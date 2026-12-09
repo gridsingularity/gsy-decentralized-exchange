@@ -345,9 +345,7 @@ async fn wait_for_metering_point_market_open(world: &mut MyWorld) {
 	panic!("Timeout: the orchestrator did not open the metering-point market {:?}", market_id);
 }
 
-/// Overrides `BID_RATE` for the scenario's bids. `publish_orders` prices an order at its energy
-/// times the rate, and a remainder keeps its parent's price, so a small bid must be priced high
-/// enough to clear what is left of a larger offer.
+/// Overrides `BID_RATE` for the scenario's bids.
 #[when(expr = "the metering-point bids are priced at {float} per kWh")]
 async fn price_metering_point_bids(world: &mut MyWorld, bid_rate: f64) {
 	world.metering_point_bid_rate = Some(bid_rate);

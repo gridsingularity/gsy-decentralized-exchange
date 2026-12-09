@@ -193,7 +193,7 @@ services:
         condition: service_healthy
       gsy-node:
         condition: service_healthy
-    entrypoint: ["/usr/local/bin/gsy-execution-engine", "web3", "http://gsy-offchain-storage", "8080", "ws://gsy-node", "9944", "30", "3600", "0.10"]
+    entrypoint: ["/usr/local/bin/gsy-execution-engine", "web3", "http://gsy-offchain-storage", "8080", "ws://gsy-node", "9944", "30", "3600", "0.05"]
 
   # EWF DID / verifiable-credential service. Mints one did:ethr per ontology asset
   # and per community from ASSET_DID_MASTER_SEED; gsy-community-client pushes the

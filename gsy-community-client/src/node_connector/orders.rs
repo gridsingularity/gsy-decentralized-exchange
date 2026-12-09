@@ -121,6 +121,13 @@ pub async fn remove_orders(
     Ok(())
 }
 
+/// On-chain `energy_rate`: the price per kWh, scaled. The matching engine compares it
+/// between orders and the node multiplies it by the traded energy, so it must not depend on
+/// the order's own energy.
+fn scaled_rate(rate_per_kwh: f64) -> u64 {
+    (rate_per_kwh * NODE_FLOAT_SCALING_FACTOR).round() as u64
+}
+
 fn _create_bid_object(
     forecast: ForecastSchema,
     area_info: AreaTopologySchema,
@@ -135,8 +142,7 @@ fn _create_bid_object(
             bid_component: OrderComponent {
                 area_uuid: string_to_h256(area_info.area_hash.clone()),
                 energy: (forecast.energy_kwh.abs() * NODE_FLOAT_SCALING_FACTOR) as u64,
-                energy_rate: (forecast.energy_kwh.abs() * energy_rate * NODE_FLOAT_SCALING_FACTOR)
-                    as u64,
+                energy_rate: scaled_rate(energy_rate),
                 market_id: string_to_h256(market.market_id.clone()),
                 creation_time: now,
                 time_slot: market.time_slot as u64,
@@ -163,8 +169,7 @@ fn _create_offer_object(
                 // p5-based commitment from the PV ingestion path), not a raw point
                 // forecast. There is no separate quantity stored anywhere on-chain.
                 energy: (forecast.energy_kwh.abs() * NODE_FLOAT_SCALING_FACTOR) as u64,
-                energy_rate: (forecast.energy_kwh.abs() * energy_rate * NODE_FLOAT_SCALING_FACTOR)
-                    as u64,
+                energy_rate: scaled_rate(energy_rate),
                 market_id: string_to_h256(market.market_id.clone()),
                 creation_time: now,
                 time_slot: market.time_slot as u64,
@@ -188,7 +193,7 @@ pub fn create_inter_community_order(
     let component = OrderComponent {
         area_uuid: community_id,
         energy: (net_import_kwh.abs() * NODE_FLOAT_SCALING_FACTOR) as u64,
-        energy_rate: (net_import_kwh.abs() * rate * NODE_FLOAT_SCALING_FACTOR) as u64,
+        energy_rate: scaled_rate(rate),
         market_id,
         creation_time: get_current_timestamp_in_secs(),
         time_slot,
@@ -211,6 +216,7 @@ pub fn create_inter_community_order(
 /// `bid_rate` and `offer_rate` are the two ends of the same time ramp, precomputed once
 /// per market slot by the caller (see [`calculate_order_rate`]): bids ramp
 /// `MIN_ORDER_RATE -> MAX_ORDER_RATE` and offers `MAX_ORDER_RATE -> MIN_ORDER_RATE`.
+/// Both are prices per kWh and reach the chain as such in `energy_rate`.
 pub fn create_input_orders(
     forecasts: Vec<ForecastSchema>,
     market: MarketTopologySchema,

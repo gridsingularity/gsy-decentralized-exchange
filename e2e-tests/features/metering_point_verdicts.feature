@@ -52,8 +52,8 @@ Feature: GSY DEX metering-point verdicts
     Then the execution engine gives these metering-point verdicts on-chain:
       | trade_bought_by | verdict   | penalized_user | penalty_energy |
       | MP_B1_SM        | executed  |                |                |
-      | MP_B2_SM        | penalized | charlie        | 500            |
-      | MP_B3_SM        | penalized | charlie        | 1000           |
+      | MP_B2_SM        | penalized | charlie        | 250            |
+      | MP_B3_SM        | penalized | charlie        | 500            |
     And the metering-point trades are marked in the offchain storage:
       | trade_bought_by | status    |
       | MP_B1_SM        | Executed  |
@@ -83,7 +83,7 @@ Feature: GSY DEX metering-point verdicts
       | MSBuyerHouse   | MS_B_SM | complete     | 4.0        |                |
     Then the execution engine gives these metering-point verdicts on-chain:
       | trade_bought_by | verdict   | penalized_user | penalty_energy |
-      | MS_B_SM         | penalized | bob            | 1000           |
+      | MS_B_SM         | penalized | bob            | 500            |
     And the metering-point trades are marked in the offchain storage:
       | trade_bought_by | status    |
       | MS_B_SM         | Penalized |

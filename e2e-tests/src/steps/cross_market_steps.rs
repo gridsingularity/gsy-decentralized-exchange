@@ -336,7 +336,7 @@ fn build_bid_input(
 			time_slot,
 			creation_time: now,
 			energy: (energy_kwh.abs() * NODE_FLOAT_SCALING_FACTOR) as u64,
-			energy_rate: (energy_kwh.abs() * BID_RATE * NODE_FLOAT_SCALING_FACTOR) as u64,
+			energy_rate: (BID_RATE * NODE_FLOAT_SCALING_FACTOR).round() as u64,
 		},
 	})
 }
@@ -357,7 +357,7 @@ fn build_offer_input(
 			time_slot,
 			creation_time: now,
 			energy: (energy_kwh.abs() * NODE_FLOAT_SCALING_FACTOR) as u64,
-			energy_rate: (energy_kwh.abs() * OFFER_RATE * NODE_FLOAT_SCALING_FACTOR) as u64,
+			energy_rate: (OFFER_RATE * NODE_FLOAT_SCALING_FACTOR).round() as u64,
 		},
 	})
 }

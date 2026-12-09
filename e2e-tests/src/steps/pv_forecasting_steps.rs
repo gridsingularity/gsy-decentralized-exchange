@@ -384,10 +384,9 @@ async fn verify_offer_and_bid(world: &mut MyWorld) {
 			_ => None,
 		})
 		.expect("PV forecast must be stored as an Offer with the committed energy");
-	// energy_rate is the TOTAL price (energy * per-kWh rate), so the per-kWh rate is the
-	// quotient. It must equal the flat OFFER_RATE the caller passed in, regardless of the
-	// forecast's confidence.
-	let offer_per_kwh = offer.offer_component.energy_rate / offer.offer_component.energy;
+	// energy_rate is the per-kWh rate. It must equal the flat OFFER_RATE the caller passed
+	// in, regardless of the forecast's confidence.
+	let offer_per_kwh = offer.offer_component.energy_rate;
 	assert!(
 		(offer_per_kwh - OFFER_RATE).abs() < 1e-3,
 		"offer per-kWh rate {} must equal the flat offer rate {} (confidence {} must not \
@@ -410,7 +409,7 @@ async fn verify_offer_and_bid(world: &mut MyWorld) {
 			_ => None,
 		})
 		.expect("demand forecast must be stored as a Bid with the forecast energy");
-	let bid_per_kwh = bid.bid_component.energy_rate / bid.bid_component.energy;
+	let bid_per_kwh = bid.bid_component.energy_rate;
 	assert!(
 		(bid_per_kwh - BID_RATE).abs() < 1e-3,
 		"bid per-kWh rate {} must equal the flat bid rate {}",

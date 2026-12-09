@@ -107,7 +107,7 @@ services:
         condition: service_healthy
     environment:
       - EXECUTION_ENGINE_OFFSET_MIN=-90
-    entrypoint: ["/usr/local/bin/gsy-execution-engine", "web3", "http://gsy-offchain-storage", "8080", "ws://gsy-node", "9944", "30", "3600", "0.10"]
+    entrypoint: ["/usr/local/bin/gsy-execution-engine", "web3", "http://gsy-offchain-storage", "8080", "ws://gsy-node", "9944", "30", "3600", "0.05"]
 
   # --- MongoDB replica set (rs0), test topology ---
   mongo-keyfile-init:

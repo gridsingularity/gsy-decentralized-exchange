@@ -374,8 +374,8 @@ async fn verify_pv_penalty_waterfall(world: &mut MyWorld) {
 	assert_eq!(uuid, second.trade_uuid, "the penalty must land on the LATER trade");
 	assert_eq!(account, seller_account, "the penalized account must decode to bob (the seller)");
 	assert_eq!(
-		energy, 1000,
-		"the 1.0 kWh tail shortfall at penalty_rate 0.10 must yield penalty_energy 1000"
+		energy, 500,
+		"the 1.0 kWh tail shortfall at penalty_rate 0.05 must yield penalty_energy 500"
 	);
 	assert!(
 		!matched.iter().any(|(u, _, _)| *u == first.trade_uuid),

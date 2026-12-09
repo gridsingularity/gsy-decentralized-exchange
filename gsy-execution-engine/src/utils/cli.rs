@@ -28,8 +28,8 @@ pub enum Commands {
         #[clap(default_value_t = 900)]
         market_duration: u64,
 
-        /// Penalty rate (e.g., 10 for 10%)
-        #[clap(default_value_t = 0.10)]
+        /// Penalty rate, in currency per kWh of deviation from the traded energy
+        #[clap(default_value_t = 0.05)]
         penalty_rate: f64,
     },
 }

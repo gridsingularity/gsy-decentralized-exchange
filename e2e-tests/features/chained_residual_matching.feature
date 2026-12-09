@@ -10,10 +10,8 @@ Feature: GSY DEX chained remainder matching
   # order always covers what is left of them, so every trade clears one small order exactly.
   # No measurements are submitted: only the settlement of the chain is checked.
   #
-  # Rates: an order is priced at its energy times the rate, and a remainder keeps its parent's
-  # price. The 6 kWh offer (0.07) is priced 0.42, so each bid of the offer chain must be priced at
-  # least that: at 0.5 per kWh the 1 kWh bid is 0.5. At the default 0.3 it would be 0.3 and
-  # would, correctly, never match the second remainder.
+  # Rates are per kWh and a remainder keeps its parent's rate, so every bid (0.5 in the offer
+  # chain, the default 0.3 elsewhere) clears the 0.07 offers whatever the order sizes.
   #
   # Run just these with `--name "chained remainder"`.
 

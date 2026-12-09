@@ -6,10 +6,8 @@
 //   1. A component's `area_uuid` does NOT hold a UUID: it literally holds the
 //      asset's `area_hash` (orders.rs stores string_to_h256(area_hash)). So the
 //      order/trade -> asset join key is `component.area_uuid == asset.area_hash`.
-//   2. `energy_rate` is a TOTAL price for the order's energy (energy * rate),
-//      NOT a per-kWh rate. A trade's `parameters.energy_rate` is copied verbatim
-//      from the bid and is not rescaled to `selected_energy`, so it overstates
-//      value on partial matches. Compute per-kWh as energy_rate / bid.energy.
+//   2. `energy_rate` is a price per kWh. A trade's `parameters.energy_rate` is
+//      its bid's rate; the trade's value is energy_rate * selected_energy.
 //   3. time_slot unit split: trade/order `time_slot` is u64 while market
 //      `time_slot` is u32. Both fit safely in a JS `number` (exact up to 2^53),
 //      but never send a query time bound > u32::MAX (endpoints type bounds u32).
@@ -58,7 +56,7 @@ export interface DbOrderComponent {
   time_slot: number; // u64 seconds
   creation_time: number; // u64 seconds
   energy: number;
-  energy_rate: number; // total price, not per-kWh (footgun #2)
+  energy_rate: number; // price per kWh
 }
 
 export interface DbBid {
@@ -92,7 +90,7 @@ export type TradeStatus = 'Settled' | 'Executed' | 'Penalized';
 
 export interface TradeParameters {
   selected_energy: number;
-  energy_rate: number; // total price, not per-kWh (footgun #2)
+  energy_rate: number; // price per kWh
   trade_uuid: string;
 }
 
