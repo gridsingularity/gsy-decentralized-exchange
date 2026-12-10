@@ -1,4 +1,5 @@
 pub mod certificates;
+pub mod chain_follower;
 pub mod configuration;
 pub mod db;
 pub mod event_listener;

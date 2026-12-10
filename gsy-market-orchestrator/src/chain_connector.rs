@@ -1,4 +1,5 @@
 use crate::config::Config;
+use crate::reconnect::ChainConnector;
 use anyhow::{Result, anyhow, bail};
 use subxt::{
     OnlineClient, SubstrateConfig,
@@ -20,6 +21,25 @@ pub struct GsyMarketOrchestratorNodeClient {
     /// the latest *finalized* block: the best block hash and the pool-aware account nonce.
     rpc: LegacyRpcMethods<SubstrateConfig>,
     signer: Keypair,
+}
+
+/// Opens the orchestrator's connection to the node named in its configuration.
+pub struct NodeConnector {
+    config: Config,
+}
+
+impl NodeConnector {
+    pub fn new(config: Config) -> Self {
+        Self { config }
+    }
+}
+
+impl ChainConnector for NodeConnector {
+    type Chain = GsyMarketOrchestratorNodeClient;
+
+    async fn connect(&self) -> Result<Self::Chain> {
+        GsyMarketOrchestratorNodeClient::new(&self.config).await
+    }
 }
 
 impl GsyMarketOrchestratorNodeClient {

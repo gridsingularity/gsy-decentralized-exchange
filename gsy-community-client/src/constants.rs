@@ -43,6 +43,9 @@ pub struct Constants {
     pub FEDECOM_AIC_FORECAST_API_KEY: String,
     /// How often, in seconds, bids and offers are resubmitted within a market slot.
     pub ORDER_RESUBMISSION_INTERVAL_SEC: u64,
+    /// No order is sent to a market that closes within this many seconds: the transaction
+    /// would not be in a block before the market is closed. About one block time.
+    pub ORDER_SUBMISSION_CUTOFF_SEC: u64,
     /// How often, in seconds, the day-ahead ingestion loop re-asks the forecasters and
     /// upserts the result to storage.
     pub FORECAST_INGEST_INTERVAL_SEC: u64,
@@ -180,6 +183,7 @@ impl Constants {
                 "fedecom_user".to_string(),
             ),
             ORDER_RESUBMISSION_INTERVAL_SEC: read_env_or("ORDER_RESUBMISSION_INTERVAL_SEC", 300),
+            ORDER_SUBMISSION_CUTOFF_SEC: read_env_or("ORDER_SUBMISSION_CUTOFF_SEC", 15),
             FORECAST_INGEST_INTERVAL_SEC: read_env_or("FORECAST_INGEST_INTERVAL_SEC", 3600),
             FORECAST_INGEST_HORIZON_SEC: read_env_or("FORECAST_INGEST_HORIZON_SEC", 172_800),
             OFFER_RISK_FACTOR: read_env_or("OFFER_RISK_FACTOR", -1.0),

@@ -29,7 +29,7 @@ async fn main() -> Result<(), anyhow::Error> {
     let db_event_listener_instance = web::Data::clone(&db);
     if !node_url.is_empty() {
         tokio::task::spawn(async move {
-            let _ = init_event_listener(db_event_listener_instance, node_url).await;
+            init_event_listener(db_event_listener_instance, node_url).await;
         });
         tokio::task::spawn(async move {
             start_scheduler(db, scheduler_interval).await;

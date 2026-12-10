@@ -1,9 +1,15 @@
+use crate::chain_follower::{follow_chain, ChainConnector, ChainSession, FollowSettings};
 use crate::db::DbRef;
-use anyhow::{Error, Result};
+use anyhow::{anyhow, Result};
 use gsy_offchain_primitives::db_api_schema::orders::OrderStatus;
 use gsy_offchain_primitives::db_api_schema::trades::TradeStatus;
 use gsy_offchain_primitives::utils::h256_to_string;
 use mongodb::bson;
+use std::time::Duration;
+use subxt::backend::legacy::LegacyRpcMethods;
+use subxt::backend::rpc::RpcClient;
+use subxt::backend::StreamOfResults;
+use subxt::blocks::Block;
 use subxt::utils::H256;
 use subxt::{OnlineClient, SubstrateConfig};
 use tracing::info;
@@ -11,67 +17,134 @@ use tracing::info;
 #[subxt::subxt(runtime_metadata_path = "../offchain-primitives/metadata.scale")]
 pub mod gsy_node {}
 
-pub async fn init_event_listener(db: DbRef, node_url: String) -> Result<(), Error> {
-    let api =
-        OnlineClient::<SubstrateConfig>::from_insecure_url(format!("ws://{}", node_url)).await?;
+const RETRY_DELAY: Duration = Duration::from_secs(5);
+const STALL_TIMEOUT: Duration = Duration::from_secs(120);
+/// Events are read from a block's state, and the nodes keep the state of the last 256
+/// finalized blocks only (`--state-pruning 256`).
+const MAX_CATCH_UP_BLOCKS: u32 = 200;
 
-    let mut gsy_node_blocks = api.blocks().subscribe_all().await?;
+type NodeBlock = Block<SubstrateConfig, OnlineClient<SubstrateConfig>>;
 
-    while let Some(block) = gsy_node_blocks.next().await {
-        let block = block?;
+/// Follows the chain and applies its events to the database. Never returns: a lost node
+/// connection is replaced, and the blocks missed in between are applied first.
+pub async fn init_event_listener(db: DbRef, node_url: String) -> ! {
+    let connector = NodeConnector {
+        db,
+        url: format!("ws://{}", node_url),
+    };
+    let settings = FollowSettings {
+        retry_delay: RETRY_DELAY,
+        stall_timeout: STALL_TIMEOUT,
+        max_catch_up_blocks: MAX_CATCH_UP_BLOCKS,
+    };
+    follow_chain(connector, settings).await
+}
 
-        // Ask for the events for this block.
-        let events = block.events().await?;
+struct NodeConnector {
+    db: DbRef,
+    url: String,
+}
 
-        let block_hash = block.hash();
-        info!("Events at block {:?}:", block_hash);
-        for event in events.find::<gsy_node::orderbook_registry::events::OrderExecuted>() {
-            if let Ok(order_executed) = &event {
-                let trade = &order_executed.0;
-                info!("Order Executed: {:?}", trade);
+impl ChainConnector for NodeConnector {
+    type Session = NodeSession;
 
-                // Mark the matched offer and bid as executed in the off-chain orderbook so the
-                // matching engine stops offering them. Any residual order left by a partial match
-                // is synced to the orderbook by the node's offchain worker, so the listener only
-                // needs to handle the status transition here.
-                mark_order_executed(&db, trade.offer_hash).await;
-                mark_order_executed(&db, trade.bid_hash).await;
-            }
+    async fn connect(&self) -> Result<NodeSession> {
+        let rpc_client = RpcClient::from_insecure_url(&self.url).await?;
+        let api = OnlineClient::<SubstrateConfig>::from_rpc_client(rpc_client.clone()).await?;
+        let blocks = api.blocks().subscribe_all().await?;
+        Ok(NodeSession {
+            db: self.db.clone(),
+            api,
+            rpc: LegacyRpcMethods::new(rpc_client),
+            blocks,
+        })
+    }
+}
+
+struct NodeSession {
+    db: DbRef,
+    api: OnlineClient<SubstrateConfig>,
+    rpc: LegacyRpcMethods<SubstrateConfig>,
+    blocks: StreamOfResults<NodeBlock>,
+}
+
+impl ChainSession for NodeSession {
+    type Block = NodeBlock;
+
+    async fn next_block(&mut self) -> Result<Option<NodeBlock>> {
+        Ok(self.blocks.next().await.transpose()?)
+    }
+
+    fn block_number(&self, block: &NodeBlock) -> u32 {
+        block.number()
+    }
+
+    async fn apply_block(&mut self, block: &NodeBlock) -> Result<()> {
+        apply_block_events(&self.db, block).await
+    }
+
+    async fn apply_block_number(&mut self, number: u32) -> Result<()> {
+        let hash = self
+            .rpc
+            .chain_get_block_hash(Some(number.into()))
+            .await?
+            .ok_or_else(|| anyhow!("the node has no block {}", number))?;
+        let block = self.api.blocks().at(hash).await?;
+        apply_block_events(&self.db, &block).await
+    }
+}
+
+async fn apply_block_events(db: &DbRef, block: &NodeBlock) -> Result<()> {
+    let events = block.events().await?;
+
+    let block_hash = block.hash();
+    info!("Events at block {:?} (#{}):", block_hash, block.number());
+    for event in events.find::<gsy_node::orderbook_registry::events::OrderExecuted>() {
+        if let Ok(order_executed) = &event {
+            let trade = &order_executed.0;
+            info!("Order Executed: {:?}", trade);
+
+            // Mark the matched offer and bid as executed in the off-chain orderbook so the
+            // matching engine stops offering them. Any residual order left by a partial match
+            // is synced to the orderbook by the node's offchain worker, so the listener only
+            // needs to handle the status transition here.
+            mark_order_executed(db, trade.offer_hash).await;
+            mark_order_executed(db, trade.bid_hash).await;
         }
+    }
 
-        for event in events.find::<gsy_node::orderbook_registry::events::OrderDeleted>() {
-            if let Ok(order_deleted) = &event {
-                info!("Hash of the removed order: {:?}", order_deleted.1);
-                let id = bson::Bson::String(h256_to_string(order_deleted.1));
-                match db
-                    .get_ref()
-                    .orders()
-                    .update_order_status_by_id(&id, OrderStatus::Deleted)
-                    .await
-                {
-                    Ok(result) => info!("Update result: {:?}", result),
-                    Err(e) => {
-                        tracing::error!("Failed to execute update: {:?}", e);
-                    }
+    for event in events.find::<gsy_node::orderbook_registry::events::OrderDeleted>() {
+        if let Ok(order_deleted) = &event {
+            info!("Hash of the removed order: {:?}", order_deleted.1);
+            let id = bson::Bson::String(h256_to_string(order_deleted.1));
+            match db
+                .get_ref()
+                .orders()
+                .update_order_status_by_id(&id, OrderStatus::Deleted)
+                .await
+            {
+                Ok(result) => info!("Update result: {:?}", result),
+                Err(e) => {
+                    tracing::error!("Failed to execute update: {:?}", e);
                 }
             }
         }
+    }
 
-        // A single batch can carry more than one penalty for the same trade_uuid (independent
-        // buyer/seller passes), so mark_trade_penalized may run twice per trade per block; the
-        // update is idempotent, so this is harmless.
-        for event in events.find::<gsy_node::trades_settlement::events::PenaltiesSubmitted>() {
-            if let Ok(penalties_submitted) = &event {
-                mark_trade_penalized(&db, penalties_submitted.0.trade_uuid).await;
-            }
+    // A single batch can carry more than one penalty for the same trade_uuid (independent
+    // buyer/seller passes), so mark_trade_penalized may run twice per trade per block; the
+    // update is idempotent, so this is harmless.
+    for event in events.find::<gsy_node::trades_settlement::events::PenaltiesSubmitted>() {
+        if let Ok(penalties_submitted) = &event {
+            mark_trade_penalized(db, penalties_submitted.0.trade_uuid).await;
         }
+    }
 
-        // subscribe_all() yields non-finalized blocks, so a re-org can replay this event; the
-        // status update is idempotent, so replay is harmless.
-        for event in events.find::<gsy_node::trades_settlement::events::TradeExecuted>() {
-            if let Ok(trade_executed) = &event {
-                mark_trade_executed(&db, trade_executed.0).await;
-            }
+    // subscribe_all() yields non-finalized blocks, so a re-org can replay this event; the
+    // status update is idempotent, so replay is harmless.
+    for event in events.find::<gsy_node::trades_settlement::events::TradeExecuted>() {
+        if let Ok(trade_executed) = &event {
+            mark_trade_executed(db, trade_executed.0).await;
         }
     }
 

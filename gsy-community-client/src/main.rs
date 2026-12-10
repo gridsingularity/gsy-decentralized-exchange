@@ -9,7 +9,8 @@ use gsy_community_client::external_measurements::metering_points::{
 };
 use gsy_community_client::inter_community::{demand_coverage, eligible_inter_community};
 use gsy_community_client::node_connector::orders::{
-    create_inter_community_order, publish_input_orders, publish_orders, remove_orders,
+    MarketPlan, OrderSubmitter, closes_too_soon, create_input_orders,
+    create_inter_community_order,
 };
 use gsy_community_client::node_connector::signer::trader_keypair;
 use gsy_community_client::tariffs::{
@@ -119,7 +120,7 @@ impl AppState {
 
     /// Publish at most one aggregated net order per eligible community into the
     /// inter-community market, replacing (not stacking) the community's previous order.
-    async fn publish_inter_community_orders(
+    async fn plan_inter_community_orders(
         &self,
         inter_market: &MarketTopologySchema,
         timeslot: u64,
@@ -127,8 +128,9 @@ impl AppState {
         rates: &HashMap<String, (f64, f64)>,
         trader: &str,
         community_forecasts: Vec<(String, String, Vec<ForecastSchema>)>,
-    ) {
+    ) -> Vec<MarketPlan> {
         let market_id = string_to_h256(inter_market.market_id.clone());
+        let mut plans = Vec::new();
         for (community_name, community_uuid, forecasts) in community_forecasts {
             let Some(&(bid_rate, offer_rate)) = rates.get(&community_name) else {
                 continue;
@@ -154,46 +156,31 @@ impl AppState {
                 .api_adapter
                 .get_orders_for_market(&inter_market.market_id)
                 .await;
-            let (hashes_to_delete, adjusted) =
+            let (removals, adjusted) =
                 plan_residual_replacement(&open_orders, trader, vec![net_forecast]);
 
-            if let Err(e) =
-                remove_orders(self.gsy_node_url.clone(), hashes_to_delete, &self.trader).await
-            {
-                error!(
-                    "Failed to remove previous inter-community order for community {}: {}",
-                    community_name, e
-                );
-            }
-
-            let Some(replacement) = adjusted.into_iter().next() else {
-                continue;
-            };
-            let rate = if replacement.energy_kwh > 0.0 {
-                bid_rate
-            } else {
-                offer_rate
-            };
-            let Some(order) = create_inter_community_order(
-                replacement.energy_kwh,
-                community_id,
-                market_id,
-                timeslot,
-                rate,
-                &self.trader,
-            ) else {
-                continue;
-            };
-
-            if let Err(e) =
-                publish_input_orders(self.gsy_node_url.clone(), vec![order], &self.trader).await
-            {
-                error!(
-                    "Failed to publish inter-community order for community {}: {}",
-                    community_name, e
-                );
-            }
+            let order = adjusted.into_iter().next().and_then(|replacement| {
+                let rate = if replacement.energy_kwh > 0.0 {
+                    bid_rate
+                } else {
+                    offer_rate
+                };
+                create_inter_community_order(
+                    replacement.energy_kwh,
+                    community_id,
+                    market_id,
+                    timeslot,
+                    rate,
+                    &self.trader,
+                )
+            });
+            plans.push(MarketPlan {
+                label: format!("inter-community order of community {community_name}"),
+                removals,
+                orders: order.into_iter().collect(),
+            });
         }
+        plans
     }
 
     /// Day-ahead forecast ingestion loop. Every `FORECAST_INGEST_INTERVAL_SEC`, asks the
@@ -515,6 +502,8 @@ impl AppState {
         // storage once, and again only if they change.
         let mut stored_limits: HashMap<(String, String), MarketPriceLimitsSchema> =
             HashMap::new();
+        let mut submitter = OrderSubmitter::new(self.gsy_node_url.clone(), &self.trader);
+        let cutoff_sec = CommunityClientConstants.ORDER_SUBMISSION_CUTOFF_SEC;
 
         loop {
             let now = get_current_timestamp_in_secs();
@@ -550,6 +539,18 @@ impl AppState {
 
             for (timeslot, markets) in markets_per_timeslot {
                 let (open_time, close_time) = GlobalConstants.spot_market_window(timeslot);
+                // Each slot is priced with the time it is sent at, not the time the pass began.
+                let now = get_current_timestamp_in_secs();
+                if closes_too_soon(now, close_time, cutoff_sec) {
+                    info!(
+                        "Delivery {}: its markets close in {}s; no orders sent.",
+                        timeslot,
+                        close_time.saturating_sub(now)
+                    );
+                    continue;
+                }
+                // The slot's transactions are collected first and sent together.
+                let mut plans: Vec<MarketPlan> = Vec::new();
                 // Single inter-community market per timeslot, created outside the
                 // per-community loop (its id is community-independent).
                 let inter_market = self
@@ -665,38 +666,19 @@ impl AppState {
                         .api_adapter
                         .get_orders_for_market(&market.market_id)
                         .await;
-                    let (hashes_to_delete, replacement_forecasts) =
+                    let (removals, replacement_forecasts) =
                         plan_residual_replacement(&open_orders, &trader, timeslot_forecasts);
-
-                    if let Err(e) =
-                        remove_orders(self.gsy_node_url.clone(), hashes_to_delete, &self.trader)
-                            .await
-                    {
-                        error!(
-                            "Failed to remove previous orders for community {}: {}",
-                            market.community_name, e
-                        );
-                    }
-
-                    if replacement_forecasts.is_empty() {
-                        continue;
-                    }
-
-                    if let Err(e) = publish_orders(
-                        self.gsy_node_url.clone(),
-                        replacement_forecasts,
-                        market.clone(),
-                        bid_rate,
-                        offer_rate,
-                        &self.trader,
-                    )
-                    .await
-                    {
-                        error!(
-                            "Failed to publish orders for community {}: {}",
-                            market.community_name, e
-                        );
-                    }
+                    plans.push(MarketPlan {
+                        label: format!("orders of community {}", market.community_name),
+                        removals,
+                        orders: create_input_orders(
+                            replacement_forecasts,
+                            market.clone(),
+                            bid_rate,
+                            offer_rate,
+                            &self.trader,
+                        ),
+                    });
                 }
 
                 if let Some(inter_market) = inter_market {
@@ -748,15 +730,35 @@ impl AppState {
                             ),
                         }
                     }
-                    self.publish_inter_community_orders(
-                        &inter_market,
+                    plans.extend(
+                        self.plan_inter_community_orders(
+                            &inter_market,
+                            timeslot,
+                            now,
+                            &rates,
+                            &trader,
+                            inter_community_forecasts,
+                        )
+                        .await,
+                    );
+                }
+
+                let sent_at = std::time::Instant::now();
+                let results = submitter.submit(plans).await;
+                let failed = results.iter().filter(|(_, result)| result.is_err()).count();
+                for (label, result) in &results {
+                    if let Err(e) = result {
+                        error!("Delivery {}: {} failed: {:#}", timeslot, label, e);
+                    }
+                }
+                if !results.is_empty() {
+                    info!(
+                        "Delivery {}: {} transaction(s) in a block after {:.0}s, {} failed.",
                         timeslot,
-                        now,
-                        &rates,
-                        &trader,
-                        inter_community_forecasts,
-                    )
-                    .await;
+                        results.len() - failed,
+                        sent_at.elapsed().as_secs_f64(),
+                        failed
+                    );
                 }
             }
 

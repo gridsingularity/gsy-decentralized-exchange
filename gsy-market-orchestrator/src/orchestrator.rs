@@ -1,5 +1,6 @@
-use crate::chain_connector::GsyMarketOrchestratorNodeClient;
+use crate::chain_connector::{GsyMarketOrchestratorNodeClient, NodeConnector};
 use crate::config::Config;
+use crate::reconnect::ReconnectingChain;
 use crate::storage_connector::OffchainStorageConnector;
 use gsy_offchain_primitives::{
 	constants::GlobalConstants, utils::string_to_h256, utils::timestamp_to_datetime_string,
@@ -10,14 +11,14 @@ use tracing::{error, info, warn};
 
 pub async fn run(
 	config: Config,
-	client: GsyMarketOrchestratorNodeClient,
+	mut chain: ReconnectingChain<NodeConnector>,
 	storage: OffchainStorageConnector,
 ) -> anyhow::Result<()> {
 	info!("Configuration: {:?}", config);
 
 	info!("Waiting for orchestrator account to be registered as an operator...");
 	loop {
-		match client.is_operator_registered().await {
+		match chain.run(async |client| client.is_operator_registered().await).await {
 			Ok(true) => {
 				info!("Orchestrator account is registered. Starting main loop.");
 				break;
@@ -36,7 +37,10 @@ pub async fn run(
 
 	loop {
 		info!("-- Orchestrator Tick --");
-		if let Err(e) = orchestrate_markets(&config, &client, &storage).await {
+		// A tick only reads each market's status and applies what is missing, so it is safe
+		// to run again on a fresh connection.
+		let tick = chain.run(async |client| orchestrate_markets(&config, client, &storage).await);
+		if let Err(e) = tick.await {
 			error!("An error occurred during orchestration tick: {:?}", e);
 		}
 		sleep(interval).await;
