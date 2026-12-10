@@ -1683,17 +1683,17 @@ async fn verify_preferred_residual(
     }
 }
 
-#[when("Bob offers biomass then hydro, Charlie offers cheaper PV, and Alice bids for PV or hydro from Charlie or Bob")]
+#[when("Bob offers biomass then grey, Charlie offers cheaper PV, and Alice bids for PV or grey from Charlie or Bob")]
 async fn submit_competing_preferred_offers(world: &mut MyWorld) {
     let offer = |owner, rate, source| place_custom_order(
         world, owner, false, 2.0, rate, None, Some(DbAttributes { energy_type: source }),
     );
     offer("bob", 8.0, EnergyType::Biomass).await;
-    let bob = offer("bob", 12.0, EnergyType::Hydro).await;
+    let bob = offer("bob", 12.0, EnergyType::Grey).await;
     let charlie = offer("charlie", 9.0, EnergyType::Pv).await;
     let bid = place_custom_order(world, "alice", true, 2.0, 20.0, Some(DbRequirements {
         trading_partner_ids: vec!["charlie".into(), "bob".into()],
-        energy_sources: vec![EnergyType::Pv, EnergyType::Hydro],
+        energy_sources: vec![EnergyType::Pv, EnergyType::Grey],
         preferred_energy_rate: Some(15.0),
     }), None).await;
     world.last_charlie_offer_order_id = Some(charlie);

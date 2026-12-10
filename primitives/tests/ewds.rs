@@ -330,6 +330,7 @@ mod tests {
             EnergyType::Hydro,
             EnergyType::Biomass,
             EnergyType::Battery,
+            EnergyType::Grey,
             EnergyType::None,
         ] {
             let s = energy_type_to_ewds(&et);
@@ -406,6 +407,7 @@ mod tests {
             (TradeStatus::Executed, "executed"),
             (TradeStatus::Settled, "settled"),
             (TradeStatus::Penalized, "penalized"),
+            (TradeStatus::Adjusted, "adjusted"),
         ];
         let schema: Value = serde_json::from_str(include_str!(
             "../../schemas/ewds/intelligent/int.trade.schema.v1.json"

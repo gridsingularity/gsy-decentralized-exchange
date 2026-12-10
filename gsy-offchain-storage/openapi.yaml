@@ -1029,7 +1029,7 @@ components:
 
     EnergyType:
       type: string
-      enum: [GREEN, PV, HYDRO, BIOMASS, BATTERY, NONE]
+      enum: [GREEN, PV, HYDRO, BIOMASS, BATTERY, GREY, NONE]
 
     EwdsOrderDto:
       description: |
@@ -1058,7 +1058,7 @@ components:
           type: array
           uniqueItems: true
           default: []
-          items: { type: string, enum: [GREEN, PV, HYDRO, BIOMASS, BATTERY] }
+          items: { type: string, enum: [GREEN, PV, HYDRO, BIOMASS, BATTERY, GREY] }
           description: A bid can prefer any listed source; offers keep a single actual energyType.
         energyType:
           $ref: "#/components/schemas/EnergyType"
@@ -1147,8 +1147,9 @@ components:
         matched: the match is included in a block indexed by the listener (no confirmation depth).
         settled: the trade has been processed in the Settlement market; transition not yet implemented.
         executed: delivery verification completed without penalties.
-        penalized: a delivery penalty was recorded; this status is terminal.
-      enum: [matched, executed, settled, penalized]
+        penalized: a delivery penalty was recorded.
+        adjusted: all trade adjustments were recorded; transition not yet implemented.
+      enum: [matched, executed, settled, penalized, adjusted]
 
     MeasurementProfile:
       type: object

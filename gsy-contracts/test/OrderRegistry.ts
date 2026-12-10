@@ -107,7 +107,7 @@ describe("OrderRegistry", function () {
     const { registry, communityClient, baseOrder } = await loadFixture(deployRegistryFixture);
     const [a, b] = [bytes16Id("owner-a"), bytes16Id("owner-b")].sort();
     for (const preferences of [
-      { energySourceMask: 32 }, { preferredTradingPartners: [ZERO_BYTES16] },
+      { energySourceMask: 64 }, { preferredTradingPartners: [ZERO_BYTES16] },
       { preferredTradingPartners: [a, a] }, { preferredTradingPartners: [b, a] },
     ]) {
       await expect(registry.connect(communityClient).placeOrder({ ...baseOrder, ...preferences }))

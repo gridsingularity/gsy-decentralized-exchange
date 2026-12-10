@@ -147,7 +147,7 @@ pub(crate) async fn trade_status_timestamp(
         TradeMatchingContract::new(world.trade_matching_address, world.provider.clone());
     let topic = indexed_bytes16_topic(uuid_v4_to_bytes16(&trade.trade_uuid).unwrap());
     let block_hash = match status {
-        TradeStatus::Settled => panic!("The Settled status transition is not implemented"),
+        TradeStatus::Adjusted | TradeStatus::Settled => panic!("No on-chain event for {status:?}"),
         TradeStatus::Executed => return delivery_verification_timestamp(world, trade).await,
         TradeStatus::Matched => {
             let events = trade_matching
@@ -168,7 +168,7 @@ pub(crate) async fn trade_status_timestamp(
                 .query_with_meta()
                 .await
                 .unwrap();
-            // Both parties can be penalized; the first penalty sets the terminal status.
+            // Both parties can be penalized; the first penalty sets the status.
             events
                 .iter()
                 .filter(|(event, _)| event.penalty_energy > 0)
