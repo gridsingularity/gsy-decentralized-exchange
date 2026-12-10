@@ -46,13 +46,14 @@
       "default": null
     },
     "tradeStatus": {
-      "description": "Trade lifecycle status: matched when included in a block indexed by the listener (no confirmation depth), executed after verification without penalties, settled when the trade has been processed in the Settlement market (transition not yet implemented), or terminal penalized after a delivery penalty. IRI: int:tradeStatus.",
+      "description": "Matched when indexed in a block (no confirmation depth), executed after verification without penalties, or penalized after a delivery penalty. Adjusted means all trade adjustments were recorded; settled means the trade was processed in the Settlement market. Neither later transition is implemented yet. IRI: int:tradeStatus.",
       "type": "string",
       "enum": [
         "matched",
         "executed",
         "settled",
-        "penalized"
+        "penalized",
+        "adjusted"
       ]
     },
     "tradeQuantity": {

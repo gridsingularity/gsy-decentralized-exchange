@@ -15,7 +15,7 @@ Each cycle:
    HTTP/EWDS market lookup and group trades by its `delivery_start_time`, not
    trade creation or matching time.
 3. Compute facility totals and penalty allocations separately for each slot,
-   including `Executed` and `Settled` trades in the baseline. Only `Matched` or
+   including all indexed trades in the baseline regardless of status. Only `Matched` or
    `Penalized` trades with usable readings for both parties receive verdicts;
    the connector skips trades whose on-chain verification is already complete.
 4. Submit `completeDeliveryVerification` and wait for a successful receipt.

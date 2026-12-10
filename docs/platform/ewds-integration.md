@@ -182,8 +182,7 @@ an ambiguous gateway response. Publication is best effort and background sends
 can arrive out of order. Consumers should compare `occurredAt` and the lifecycle
 progression, not arrival order. The provisional progression is `matched` to
 `executed` or `penalized`; do not regress either verdict to `matched` on a late
-notification. `penalized` is terminal; no transition to `settled` is
-implemented yet.
+notification. The DEX does not yet emit transitions to `adjusted` or `settled`.
 
 Before publishing markets, orders or trades, storage reverse-resolves actor hashes
 directly from its DB mappings. Missing mappings retain the original chain events
