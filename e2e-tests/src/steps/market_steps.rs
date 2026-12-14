@@ -1,4 +1,4 @@
-use primitives::utils::EPOCH_RFC3339;
+use chrono::DateTime;
 use crate::utils::indexed_bytes16_topic;
 use crate::world::{MyWorld, PRIMARY_SITE_ID};
 use cucumber::{then, when};
@@ -12,7 +12,8 @@ use primitives::ewds::dto::{EwdsCommunityDto, EwdsEventEnvelope};
 use primitives::ewds::{EwdsClient, EwdsEventType, EwdsOperation};
 use primitives::offchain_storage::OffchainStorageClient;
 use primitives::utils::{
-    bytes16_to_uuid_string, derive_onchain_id, epoch_to_rfc3339, hex_to_bytes16,
+    bytes16_to_uuid_string, derive_onchain_id, epoch_to_datetime, epoch_to_rfc3339,
+    hex_to_bytes16,
 };
 use primitives::{MarketType, MatchingAlgorithm};
 use serde_json::json;
@@ -20,7 +21,7 @@ use std::env;
 use std::str::FromStr;
 use std::time::Duration;
 use tokio::time::sleep;
-use tracing::info;
+use tracing::{info, warn};
 use uuid::Uuid;
 
 abigen!(
@@ -53,7 +54,7 @@ async fn submit_market_forecasts_three_users(
             facility_name: format!("area{}", user1.clone()),
             site_id: PRIMARY_SITE_ID.to_string(),
             owner_id: user1.clone(),
-            valid_from: EPOCH_RFC3339.to_string(),
+            valid_from: DateTime::UNIX_EPOCH,
             valid_until: None,
         },
         FacilitySchema {
@@ -61,7 +62,7 @@ async fn submit_market_forecasts_three_users(
             facility_name: format!("area{}", user2.clone()),
             site_id: PRIMARY_SITE_ID.to_string(),
             owner_id: user2.clone(),
-            valid_from: EPOCH_RFC3339.to_string(),
+            valid_from: DateTime::UNIX_EPOCH,
             valid_until: None,
         },
         FacilitySchema {
@@ -69,7 +70,7 @@ async fn submit_market_forecasts_three_users(
             facility_name: format!("area{}", user3.clone()),
             site_id: PRIMARY_SITE_ID.to_string(),
             owner_id: user3.clone(),
-            valid_from: EPOCH_RFC3339.to_string(),
+            valid_from: DateTime::UNIX_EPOCH,
             valid_until: None,
         },
     ];
@@ -87,8 +88,8 @@ async fn submit_market_forecasts_three_users(
         forecasts.push(ForecastSchema {
             facility_id: facility.facility_id.clone(),
             community_uuid: world.community_id.clone(),
-            time_slot: world.target_delivery_time,
-            creation_time: 1,
+            time_slot: epoch_to_datetime(world.target_delivery_time).unwrap(),
+            creation_time: epoch_to_datetime(1).unwrap(),
             energy_kwh: energy_value,
             confidence: 1.0,
         });
@@ -118,7 +119,7 @@ async fn submit_uuid_facility_forecasts(world: &mut MyWorld, energy: f64) {
         .into_iter()
         .enumerate()
         .map(|(index, user)| FacilitySchema {
-            valid_from: primitives::utils::EPOCH_RFC3339.to_string(),
+            valid_from: DateTime::UNIX_EPOCH,
             valid_until: None,
             facility_id: format!("ABCDEFAB-ABCD-4BCD-ABCD-{:012X}", index + 1),
             facility_name: format!("area{user}"),
@@ -191,7 +192,8 @@ async fn wait_for_market(world: &MyWorld, community_id: &str) -> ([u8; 16], Mark
 
     let market_controller =
         MarketControllerContract::new(world.market_controller_address, world.provider.clone());
-    let storage = OffchainStorageClient::from_env("E2E_TESTS_CLIENT_ID", "e2e_tests");
+    let offchain_storage_client = OffchainStorageClient::from_env("EWDS_E2E_CLIENT_ID", "gsye2e");
+    let mut last_storage_error = None;
 
     for attempt in 0..MARKET_POLL_ATTEMPTS {
         let Some(market_id) = lookup_market_id(&market_controller, &key).await else {
@@ -205,10 +207,22 @@ async fn wait_for_market(world: &MyWorld, community_id: &str) -> ([u8; 16], Mark
             .await
             .expect("Failed to read market status from MarketController");
         let stored = if is_open {
-            storage
+            // The storage rejects reads of a market while its chain events are
+            // still being projected, so an error here is retried.
+            match offchain_storage_client
                 .fetch_market(market_id_string.as_str())
                 .await
-                .expect("Failed to read market from off-chain storage")
+            {
+                Ok(stored) => stored,
+                Err(error) => {
+                    warn!(
+                        "Failed to read market {} from off-chain storage, retrying: {:#}",
+                        market_id_string, error
+                    );
+                    last_storage_error = Some(format!("{:#}", error));
+                    None
+                }
+            }
         } else {
             None
         };
@@ -263,8 +277,10 @@ async fn wait_for_market(world: &MyWorld, community_id: &str) -> ([u8; 16], Mark
     }
 
     panic!(
-        "Timeout: Spot market for community {} (timeslot {}) was not open and indexed",
-        community_id, world.target_delivery_time
+        "Timeout: Spot market for community {} (timeslot {}) was not open and indexed (last storage error: {})",
+        community_id,
+        world.target_delivery_time,
+        last_storage_error.as_deref().unwrap_or("none")
     );
 }
 
@@ -279,14 +295,14 @@ async fn submit_two_communities(world: &mut MyWorld) {
             community_id: world.community_id.clone(),
             community_name: format!("E2E Community {}", world.community_id),
             sites: vec![PRIMARY_SITE_ID.to_string()],
-            valid_from: EPOCH_RFC3339.to_string(),
+            valid_from: DateTime::UNIX_EPOCH,
             valid_until: None,
         },
         EnergyCommunitySchema {
             community_id: world.secondary_community_id.clone(),
             community_name: format!("E2E Secondary Community {}", world.secondary_community_id),
             sites: vec!["site-12346".to_string()],
-            valid_from: EPOCH_RFC3339.to_string(),
+            valid_from: DateTime::UNIX_EPOCH,
             valid_until: None,
         },
     ];
@@ -304,7 +320,7 @@ async fn submit_two_communities(world: &mut MyWorld) {
                     facility_name: format!("{prefix}area{user}"),
                     site_id: site.to_string(),
                     owner_id: format!("{prefix}{user}"),
-                    valid_from: EPOCH_RFC3339.to_string(),
+                    valid_from: DateTime::UNIX_EPOCH,
                     valid_until: None,
                 })
         })
@@ -342,7 +358,7 @@ async fn upsert_default_community(world: &MyWorld) {
         community_id: world.community_id.clone(),
         community_name: format!("E2E Community {}", world.community_id),
         sites: vec![PRIMARY_SITE_ID.to_string()],
-        valid_from: EPOCH_RFC3339.to_string(),
+        valid_from: DateTime::UNIX_EPOCH,
         valid_until: None,
     };
 

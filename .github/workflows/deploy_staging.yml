@@ -67,16 +67,60 @@ jobs:
   deploy:
     needs: build-and-push
     runs-on: ubuntu-latest
+    env:
+      # The off-chain storage exits at startup without a valid key.
+      ACTOR_ID_HASH_KEY: ${{ secrets.ACTOR_ID_HASH_KEY }}
     steps:
+      - name: Check ACTOR_ID_HASH_KEY secret
+        run: |
+          if ! [[ "$ACTOR_ID_HASH_KEY" =~ ^[0-9a-fA-F]{64}$ ]]; then
+            echo "::error::Set the ACTOR_ID_HASH_KEY secret to 64 hex characters"
+            exit 1
+          fi
+
       - name: Deploy on server
         uses: appleboy/ssh-action@v1
         with:
           host: ${{ secrets.STAGING_SERVER_HOST }}
           username: ${{ secrets.STAGING_SERVER_USER }}
           key: ${{ secrets.STAGING_SERVER_SSH_KEY }}
+          # Exported on the server, where it takes precedence over .env.ewds.local in the
+          # docker-compose.staging.yml interpolation.
+          envs: ACTOR_ID_HASH_KEY
+          # The action takes only the last command's exit code: set -e fails the deploy on any
+          # failing command.
           script: |
+            set -e
             cd /root/gsy-decentralized-exchange
-            git pull --ff-only origin ${{ github.ref_name }}  # update the repo in the server before pulling the images 
+            git pull --ff-only origin ${{ github.ref_name }}  # update the repo in the server before pulling the images
             docker compose -f docker-compose.staging.yml pull
-            docker compose -f docker-compose.staging.yml --env-file .env.ewds.local up -d
+            # --wait fails if a container has exited by the time compose checks it.
+            docker compose -f docker-compose.staging.yml --env-file .env.ewds.local up -d --wait
             docker image prune -f
+
+  # Checks that the off-chain storage answers EWDS queries through the client gateway
+  # (scripts/check_offchain_storage_staging.py). Runs on the server against the gateway on
+  # 127.0.0.1, so its port need not be reachable from the runner, with the script from the
+  # checkout the deploy just updated.
+  offchain-storage-check:
+    needs: deploy
+    runs-on: ubuntu-latest
+    timeout-minutes: 30
+    steps:
+      - name: Check EWDS queries on staging
+        uses: appleboy/ssh-action@v1
+        with:
+          host: ${{ secrets.STAGING_SERVER_HOST }}
+          username: ${{ secrets.STAGING_SERVER_USER }}
+          key: ${{ secrets.STAGING_SERVER_SSH_KEY }}
+          # Default is 10m. The first run of a new client ID can take several minutes.
+          command_timeout: 30m
+          script: |
+            sleep 120  # up -d doesn't wait for the services to be ready
+            docker run --rm --network host \
+              -v /root/gsy-decentralized-exchange/scripts:/scripts:ro \
+              -e STAGING_IP=127.0.0.1 \
+              -e EWDS_CHECK_CLIENT_ID=gsystagingcheckdeploy \
+              -e PYTHONUNBUFFERED=1 \
+              python:3.12-slim \
+              sh -c "pip install -q requests && python /scripts/check_offchain_storage_staging.py"

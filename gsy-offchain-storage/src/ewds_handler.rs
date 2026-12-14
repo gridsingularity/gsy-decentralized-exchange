@@ -2,6 +2,7 @@ use primitives::ewds::dto::EwdsFacilityDto;
 use crate::certificates::query::{guarantees_of_origin, validate_window};
 use crate::db::DatabaseWrapper;
 use anyhow::Result;
+use chrono::{DateTime, Utc};
 use futures::future::{join, join_all};
 use primitives::db_api_schema::profiles::{MeasurementPointType, MeasurementSchema};
 use primitives::ewds::channel::{
@@ -10,20 +11,18 @@ use primitives::ewds::channel::{
 use primitives::ewds::dto::{
     EwdsClearingResultDto, EwdsCommunityDto, EwdsErrorPayload, EwdsInboundMessage, EwdsMarketDto,
     EwdsMeasurementDto, EwdsOrderDto, EwdsRequestEnvelope, EwdsResponseEnvelope, EwdsTradeDto,
-    FacilityMarketValidationRequest,
+    FacilityMarketValidationRequest, IdMappingDto,
 };
 use primitives::ewds::{
     client_id_for_suffix, env_var, remember_id, EwdsClient, EwdsClientConfig,
     EwdsEventTopicConfig, EwdsEventType, EwdsOperation, EwdsTopicConfig,
 };
-use primitives::utils::{
-    normalize_uuid, validate_offchain_actor_id, opt_rfc3339_to_epoch,
-    timestamp_to_string_with_padding,
-};
+use primitives::utils::{normalize_uuid, opt_rfc3339_to_datetime, validate_offchain_actor_id};
 use serde::{Deserialize, Serialize};
 use serde_json::Value;
 use std::collections::{HashMap, HashSet, VecDeque};
 use std::fmt::Display;
+use std::ops::Range;
 use std::time::SystemTime;
 use tokio::sync::mpsc::UnboundedReceiver;
 use tokio::time::Duration;
@@ -206,14 +205,14 @@ pub const TIME_RANGE_TOO_LARGE: &str = "TIME_RANGE_TOO_LARGE";
 pub const INVALID_TIME_RANGE: &str = "INVALID_TIME_RANGE";
 
 /// Validates a `trades.query` range (`endTime` is exclusive), returning the
-/// bounds or the error to publish back to the requester. A query for one market
+/// range or the error to publish back to the requester. A query for one market
 /// needs no range, since the market already limits the result; any other query
 /// needs both bounds.
 pub fn validate_trades_query_range(
     market_id: Option<&str>,
-    start_time: Option<u64>,
-    end_time: Option<u64>,
-) -> std::result::Result<Option<(u64, u64)>, EwdsErrorPayload> {
+    start_time: Option<DateTime<Utc>>,
+    end_time: Option<DateTime<Utc>>,
+) -> std::result::Result<Option<Range<DateTime<Utc>>>, EwdsErrorPayload> {
     let (start, end) = match (start_time, end_time) {
         (Some(start), Some(end)) => (start, end),
         (None, None) if market_id.is_some() => return Ok(None),
@@ -229,21 +228,22 @@ pub fn validate_trades_query_range(
             code: INVALID_TIME_RANGE.to_string(),
             message: format!(
                 "trades.query endTime ({}) must not be before startTime ({})",
-                end, start
+                end.to_rfc3339(),
+                start.to_rfc3339()
             ),
         });
     }
-    if end - start > MAX_TRADES_QUERY_RANGE_SECS {
+    let span_secs = (end - start).num_seconds().unsigned_abs();
+    if span_secs > MAX_TRADES_QUERY_RANGE_SECS {
         return Err(EwdsErrorPayload {
             code: TIME_RANGE_TOO_LARGE.to_string(),
             message: format!(
                 "trades.query range {}s exceeds maximum of {}s (1 day)",
-                end - start,
-                MAX_TRADES_QUERY_RANGE_SECS
+                span_secs, MAX_TRADES_QUERY_RANGE_SECS
             ),
         });
     }
-    Ok(Some((start, end)))
+    Ok(Some(start..end))
 }
 
 #[derive(Deserialize)]
@@ -437,8 +437,8 @@ async fn orders_query(db: &DatabaseWrapper, payload: Value) -> Response {
         .map(normalize_uuid)
         .transpose()
         .map_err(invalid_request)?;
-    let start_time = opt_rfc3339_to_epoch(query.start_time.as_deref()).map_err(invalid_request)?;
-    let end_time = opt_rfc3339_to_epoch(query.end_time.as_deref()).map_err(invalid_request)?;
+    let start_time = opt_rfc3339_to_datetime(query.start_time.as_deref()).map_err(invalid_request)?;
+    let end_time = opt_rfc3339_to_datetime(query.end_time.as_deref()).map_err(invalid_request)?;
 
     let orders = db
         .orders()
@@ -456,16 +456,16 @@ async fn trades_query(db: &DatabaseWrapper, payload: Value) -> Response {
         .map(normalize_uuid)
         .transpose()
         .map_err(invalid_request)?;
-    let start_time = opt_rfc3339_to_epoch(query.start_time.as_deref()).map_err(invalid_request)?;
-    let end_time = opt_rfc3339_to_epoch(query.end_time.as_deref()).map_err(invalid_request)?;
+    let start_time = opt_rfc3339_to_datetime(query.start_time.as_deref()).map_err(invalid_request)?;
+    let end_time = opt_rfc3339_to_datetime(query.end_time.as_deref()).map_err(invalid_request)?;
     let range = validate_trades_query_range(market_id.as_deref(), start_time, end_time)?;
 
     let trades = db
         .trades()
         .filter_trades(
             market_id,
-            range.map(|(start, _)| start),
-            range.map(|(_, end)| end),
+            range.as_ref().map(|range| range.start),
+            range.map(|range| range.end),
         )
         .await
         .map_err(storage_unavailable)?;
@@ -474,8 +474,8 @@ async fn trades_query(db: &DatabaseWrapper, payload: Value) -> Response {
 
 async fn measurements_query(db: &DatabaseWrapper, payload: Value) -> Response {
     let query: TimeRangePayload = serde_json::from_value(payload).map_err(invalid_request)?;
-    let start_time = opt_rfc3339_to_epoch(query.start_time.as_deref()).map_err(invalid_request)?;
-    let end_time = opt_rfc3339_to_epoch(query.end_time.as_deref()).map_err(invalid_request)?;
+    let start_time = opt_rfc3339_to_datetime(query.start_time.as_deref()).map_err(invalid_request)?;
+    let end_time = opt_rfc3339_to_datetime(query.end_time.as_deref()).map_err(invalid_request)?;
     let facility_id = query
         .facility_id
         .as_deref()
@@ -523,7 +523,7 @@ async fn ids_query(db: &DatabaseWrapper, payload: Value) -> Response {
         .get_or_create(offchain_id)
         .await
         .map_err(storage_unavailable)?;
-    records([mapping])
+    records([IdMappingDto::from(mapping)])
 }
 
 async fn clearing_results_query(db: &DatabaseWrapper, payload: Value) -> Response {
@@ -544,8 +544,7 @@ async fn clearing_results_query(db: &DatabaseWrapper, payload: Value) -> Respons
 
 async fn markets_query(db: &DatabaseWrapper, payload: Value) -> Response {
     let query: MarketsQueryPayload = serde_json::from_value(payload).map_err(invalid_request)?;
-    // Market IDs use canonical hex storage; community IDs are opaque
-    // and case-sensitive. Times are stored as zero-padded epoch seconds.
+    // Market IDs are UUIDv4s; community IDs are opaque and case-sensitive.
     let market_id = query
         .market_id
         .as_deref()
@@ -558,13 +557,8 @@ async fn markets_query(db: &DatabaseWrapper, payload: Value) -> Response {
         .map(validate_offchain_actor_id)
         .transpose()
         .map_err(invalid_request)?;
-    let stored_time = |time: Option<String>| {
-        opt_rfc3339_to_epoch(time.as_deref())
-            .map(|epoch| epoch.map(timestamp_to_string_with_padding))
-            .map_err(invalid_request)
-    };
-    let start_time = stored_time(query.start_time)?;
-    let end_time = stored_time(query.end_time)?;
+    let start_time = opt_rfc3339_to_datetime(query.start_time.as_deref()).map_err(invalid_request)?;
+    let end_time = opt_rfc3339_to_datetime(query.end_time.as_deref()).map_err(invalid_request)?;
 
     let markets = db
         .markets()
@@ -614,8 +608,8 @@ async fn guarantees_of_origin_query(db: &DatabaseWrapper, payload: Value) -> Res
 
 async fn fetch_measurements_from_timeseries(
     db: &DatabaseWrapper,
-    start_time: Option<u64>,
-    end_time: Option<u64>,
+    start_time: Option<DateTime<Utc>>,
+    end_time: Option<DateTime<Utc>>,
 ) -> Result<Vec<MeasurementSchema>> {
     let points = db
         .measurement_points()
@@ -628,31 +622,22 @@ async fn fetch_measurements_from_timeseries(
 
     let values = db
         .timeseries()
-        .filter_values(
-            None,
-            start_time.map(timestamp_to_string_with_padding),
-            end_time.map(timestamp_to_string_with_padding),
-        )
+        .filter_values(None, start_time, end_time)
         .await?;
 
     Ok(values
         .into_iter()
         .filter_map(|value| {
             let point = points_by_id.get(&value.measurement_point)?;
-            let time_slot = parse_timeseries_timestamp(value.timestamp.as_str())?;
             Some(MeasurementSchema {
                 facility_id: point.asset_name.clone(),
                 community_uuid: point.datasource_name.clone().unwrap_or_default(),
-                time_slot,
-                creation_time: time_slot,
+                time_slot: value.timestamp,
+                creation_time: value.timestamp,
                 energy_kwh: point.signed_energy_kwh(value.value),
             })
         })
         .collect())
-}
-
-fn parse_timeseries_timestamp(timestamp: &str) -> Option<u64> {
-    timestamp.parse::<u64>().ok()
 }
 
 /// The records of a successful response.

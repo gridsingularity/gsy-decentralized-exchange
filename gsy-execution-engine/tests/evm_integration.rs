@@ -4,11 +4,11 @@ use ::primitives::{
         market::MarketChainRecord,
         trades::{DbTradeSchema, TradeParameters, TradeStatus},
     },
-    ewds::dto::EwdsTradeDto,
+    ewds::dto::{EwdsMarketDto, EwdsTradeDto},
     offchain_storage::OffchainStorageTransport,
-    utils::{hex_to_bytes16,
-        bytes16_to_uuid_string, derive_onchain_id, epoch_to_rfc3339, uuid_v4_to_bytes16,
-        timestamp_to_string_with_padding,
+    utils::{
+        bytes16_to_uuid_string, derive_onchain_id, epoch_to_datetime, epoch_to_rfc3339,
+        hex_to_bytes16, uuid_v4_to_bytes16,
     },
 };
 use chrono::{DateTime, Duration, Utc};
@@ -20,6 +20,7 @@ use ethers_solc::{artifacts::Severity, Project, ProjectPathsConfig};
 use gsy_execution_engine::{
     connectors::evm_connector::{complete_delivery_verification, submit_penalties},
     primitives::penalty_calculator::{DeliveryVerification, Penalty},
+    primitives::penalty_policy::PenaltyPolicy,
     services::execution_orchestrator::run_execution_cycle,
     timeslot_scheduler::TimeslotScheduler,
 };
@@ -252,7 +253,7 @@ fn late_trade(id: u8, market: u8, creation_time: u64) -> DbTradeSchema {
         seller: format!("bob-{id}"),
         buyer: format!("alice-{id}"),
         market_id: entity_id(market),
-        creation_time,
+        creation_time: epoch_to_datetime(creation_time).unwrap(),
         offer_hash: entity_id(id + 10),
         bid_hash: entity_id(id + 20),
         residual_offer_id: None,
@@ -301,7 +302,7 @@ async fn mount_slot_records(
                 .map(|(party, reading)| {
                     json!({
                         "measurement_point": party,
-                        "timestamp": timestamp_to_string_with_padding(slot),
+                        "timestamp": epoch_to_rfc3339(slot),
                         "value": reading,
                     })
                 })
@@ -310,13 +311,10 @@ async fn mount_slot_records(
         .collect();
     Mock::given(method("GET"))
         .and(path("/timeseries"))
-        .and(query_param(
-            "start_time",
-            timestamp_to_string_with_padding(slot),
-        ))
+        .and(query_param("start_time", epoch_to_rfc3339(slot)))
         .and(query_param(
             "end_time",
-            timestamp_to_string_with_padding(end - 1),
+            (epoch_to_datetime(end).unwrap() - Duration::milliseconds(1)).to_rfc3339(),
         ))
         .respond_with(ResponseTemplate::new(200).set_body_json(timeseries))
         .mount(server)
@@ -339,7 +337,10 @@ async fn mount_slot_records(
         Mock::given(method("GET"))
             .and(path("/market"))
             .and(query_param("market_id", &trade.market_id))
-            .respond_with(ResponseTemplate::new(200).set_body_json(market))
+            .respond_with(
+                ResponseTemplate::new(200)
+                    .set_body_json(EwdsMarketDto::try_from(market).unwrap()),
+            )
             .mount(server)
             .await;
     }
@@ -397,6 +398,7 @@ async fn late_records_after_rollover_are_processed_once_without_blocking_the_cur
     let client = contract.client();
     let server = MockServer::start().await;
     let slot_duration = GLOBAL_CONSTANTS.time_slot_sec;
+    let policy = PenaltyPolicy::new(0.10, 0.20, 5.0).unwrap();
     let current = (1_800_000_000 / slot_duration) * slot_duration;
     let retained = current - slot_duration;
     let rollover = DateTime::<Utc>::from_timestamp(current as i64, 0).unwrap()
@@ -525,9 +527,8 @@ async fn late_records_after_rollover_are_processed_once_without_blocking_the_cur
                 &format!("{:?}", contract.address()),
                 PRIVATE_KEY,
                 timeslot,
-                0.10,
                 slot_duration,
-                5.0,
+                policy,
             )
             .await;
             if timeslot == retained && fail_query {
@@ -549,12 +550,12 @@ async fn late_records_after_rollover_are_processed_once_without_blocking_the_cur
                     .call()
                     .await
                     .unwrap(),
-                U256::from(5_000),
+                U256::from(7_368), // 5 kWh deviation on a 10 kWh commitment
                 "Current-slot penalty must not wait for retained-slot records"
             );
         }
 
-        let first_penalty = if elapsed >= 4 { 2_000u64 } else { 0 };
+        let first_penalty = if elapsed >= 4 { 2_316u64 } else { 0 };
         let second_penalty = 0u64;
         for (id, expected) in [(1, first_penalty), (2, second_penalty)] {
             assert_eq!(
@@ -566,7 +567,7 @@ async fn late_records_after_rollover_are_processed_once_without_blocking_the_cur
                 U256::from(expected)
             );
         }
-        for (id, expected) in [(1, first_penalty), (2, second_penalty), (3, 5_000)] {
+        for (id, expected) in [(1, first_penalty), (2, second_penalty), (3, 7_368)] {
             let actor_id =
                 hex_to_bytes16(&derive_onchain_id(&format!("alice-{id}"))).unwrap();
             assert_eq!(

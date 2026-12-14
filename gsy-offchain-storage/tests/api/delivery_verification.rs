@@ -1,4 +1,5 @@
-use crate::helpers::{init_app, stop_app};
+use chrono::DateTime;
+use crate::helpers::{init_app, stop_app, ts};
 use anyhow::{Context, Result};
 use ethers::{
     abi::{Abi, Tokenize},
@@ -9,12 +10,12 @@ use gsy_ethers_listener::{GsyEthersListener, ListenerConfig};
 use gsy_execution_engine::{
     connectors::evm_connector::complete_delivery_verification,
     primitives::penalty_calculator::DeliveryVerification,
+    primitives::penalty_policy::PenaltyPolicy,
     services::execution_orchestrator::run_execution_cycle,
 };
 use gsy_offchain_storage::{
     db::measurements_service::insert_measurements, evm_handler::OffchainStorageEvmHandler,
 };
-use primitives::utils::EPOCH_RFC3339;
 use primitives::{
     db_api_schema::{
         grid_topology::FacilitySchema, orders::OrderStatus, profiles::MeasurementSchema,
@@ -97,6 +98,7 @@ async fn send(contract: &Contract<Client>, name: &str, args: impl Tokenize) -> R
 #[tokio::test]
 #[ignore = "requires compiled Hardhat contracts, Anvil and MongoDB; run with --ignored"]
 async fn delivery_verification_runs_through_real_contracts_engine_and_storage() -> Result<()> {
+    let policy = PenaltyPolicy::new(0.1, 0.1, 5.0)?;
     let app = init_app().await;
     let anvil = Anvil::new().spawn();
     let provider = Provider::<Ws>::connect(anvil.ws_endpoint())
@@ -228,15 +230,15 @@ async fn delivery_verification_runs_through_real_contracts_engine_and_storage() 
                 facility_name: facility.clone(),
                 site_id: "site".into(),
                 owner_id: buyer,
-                valid_from: EPOCH_RFC3339.to_string(),
+                valid_from: DateTime::UNIX_EPOCH,
                 valid_until: None,
             }])
             .await?;
         measurements.push(MeasurementSchema {
             facility_id: facility,
             community_uuid: "community".into(),
-            time_slot: slot,
-            creation_time: slot,
+            time_slot: ts(slot),
+            creation_time: ts(slot),
             energy_kwh: [1.0, 1.0, 1.2][index as usize],
         });
         app.db_wrapper
@@ -246,15 +248,15 @@ async fn delivery_verification_runs_through_real_contracts_engine_and_storage() 
                 facility_name: seller_facility.clone(),
                 site_id: "site".into(),
                 owner_id: format!("seller-{index}"),
-                valid_from: EPOCH_RFC3339.to_string(),
+                valid_from: DateTime::UNIX_EPOCH,
                 valid_until: None,
             }])
             .await?;
         seller_measurements.push(MeasurementSchema {
             facility_id: seller_facility,
             community_uuid: "community".into(),
-            time_slot: slot,
-            creation_time: slot,
+            time_slot: ts(slot),
+            creation_time: ts(slot),
             energy_kwh: [-1.0, -0.8, -1.0][index as usize],
         });
     }
@@ -297,9 +299,8 @@ async fn delivery_verification_runs_through_real_contracts_engine_and_storage() 
             &address,
             &private_key,
             slot,
-            0.1,
             1800,
-            5.0
+            policy
         )
         .await?,
         0
@@ -307,7 +308,7 @@ async fn delivery_verification_runs_through_real_contracts_engine_and_storage() 
     insert_measurements(&app.db_wrapper, &measurements[..2]).await?;
     // Buyers alone cannot complete either side of a trade.
     run_execution_cycle(
-        &app.address, &endpoint, &address, &private_key, slot, 0.1, 1800, 5.0,
+        &app.address, &endpoint, &address, &private_key, slot, 1800, policy,
     )
     .await?;
     assert!(app
@@ -331,9 +332,8 @@ async fn delivery_verification_runs_through_real_contracts_engine_and_storage() 
             &address,
             &private_key,
             slot,
-            0.1,
             1800,
-            5.0
+            policy
         )
         .await?,
         0
@@ -365,7 +365,7 @@ async fn delivery_verification_runs_through_real_contracts_engine_and_storage() 
     insert_measurements(&app.db_wrapper, &seller_measurements[2..]).await?;
     assert_eq!(
         run_execution_cycle(
-            &app.address, &endpoint, &address, &private_key, slot, 0.1, 1800, 5.0,
+            &app.address, &endpoint, &address, &private_key, slot, 1800, policy,
         )
         .await?,
         0
@@ -429,9 +429,8 @@ async fn delivery_verification_runs_through_real_contracts_engine_and_storage() 
             &address,
             &private_key,
             slot,
-            0.1,
             1800,
-            5.0
+            policy
         )
         .await?,
         2 // The already verified Penalized trade is skipped on-chain.
@@ -514,7 +513,7 @@ async fn delivery_verification_runs_through_real_contracts_engine_and_storage() 
                 .timestamp
                 .as_u64()
         };
-        assert_eq!(trade.status_updated_at, Some(verdict_timestamp));
+        assert_eq!(trade.status_updated_at, Some(ts(verdict_timestamp)));
         for id in [crate::helpers::entity_bytes(index + 1), crate::helpers::entity_bytes(index + 11)] {
             assert_eq!(registry.method::<_, u8>("getStatus", id)?.call().await?, 2);
             let order = app
@@ -524,7 +523,7 @@ async fn delivery_verification_runs_through_real_contracts_engine_and_storage() 
                 .await?
                 .unwrap();
             assert_eq!(order.status, OrderStatus::Executed);
-            assert_eq!(order.status_updated_at, Some(timestamp));
+            assert_eq!(order.status_updated_at, Some(ts(timestamp)));
         }
         for id in [crate::helpers::entity_bytes(index + 31), crate::helpers::entity_bytes(index + 41)] {
             assert_eq!(registry.method::<_, u8>("getStatus", id)?.call().await?, 1);
@@ -555,9 +554,8 @@ async fn delivery_verification_runs_through_real_contracts_engine_and_storage() 
             &address,
             &private_key,
             slot,
-            0.1,
             1800,
-            5.0
+            policy
         )
         .await?,
         2
@@ -567,7 +565,7 @@ async fn delivery_verification_runs_through_real_contracts_engine_and_storage() 
     assert_eq!(
         app.db_wrapper
             .trades()
-            .filter_trades_by_status_change(0, None, Some(TradeStatus::Executed))
+            .filter_trades_by_status_change(ts(0), None, Some(TradeStatus::Executed))
             .await?
             .len(),
         1
@@ -575,7 +573,7 @@ async fn delivery_verification_runs_through_real_contracts_engine_and_storage() 
     assert_eq!(
         app.db_wrapper
             .trades()
-            .filter_trades_by_status_change(0, None, Some(TradeStatus::Penalized))
+            .filter_trades_by_status_change(ts(0), None, Some(TradeStatus::Penalized))
             .await?
             .len(),
         2
@@ -589,6 +587,7 @@ async fn delivery_verification_runs_through_real_contracts_engine_and_storage() 
 #[ignore = "requires compiled Hardhat contracts, Anvil and MongoDB; run with --ignored"]
 async fn delivery_verification_allocates_net_slot_penalties_without_recharging_completed_trades(
 ) -> Result<()> {
+    let policy = PenaltyPolicy::new(0.1, 0.1, 5.0)?;
     // A buys 4 + 6 and sells 2: net consumption 8, gross allocation weight 12.
     // With a reading of 10, its 2,000 penalty units split 667 / 1,000 / 333.
     // With a reading of 8, the first trade becomes Executed (not Penalized),
@@ -651,7 +650,7 @@ async fn delivery_verification_allocates_net_slot_penalties_without_recharging_c
             app.db_wrapper
                 .facilities()
                 .store(vec![FacilitySchema {
-                    valid_from: primitives::utils::EPOCH_RFC3339.to_string(),
+                    valid_from: DateTime::UNIX_EPOCH,
                     valid_until: None,
                     facility_id: format!("meter-{owner}"),
                     facility_name: format!("meter-{owner}"),
@@ -736,8 +735,8 @@ async fn delivery_verification_allocates_net_slot_penalties_without_recharging_c
         let measurement = |owner: &str, energy| MeasurementSchema {
             facility_id: format!("meter-{owner}"),
             community_uuid: "community".into(),
-            time_slot: slot,
-            creation_time: slot,
+            time_slot: ts(slot),
+            creation_time: ts(slot),
             energy_kwh: energy,
         };
         insert_measurements(
@@ -752,9 +751,8 @@ async fn delivery_verification_allocates_net_slot_penalties_without_recharging_c
                 &address,
                 &private_key,
                 slot,
-                0.1,
                 900,
-                5.0,
+                policy,
             )
             .await?,
             0,
@@ -813,9 +811,8 @@ async fn delivery_verification_allocates_net_slot_penalties_without_recharging_c
             &address,
             &private_key,
             slot,
-            0.1,
             900,
-            5.0,
+            policy,
         )
         .await?;
         assert_eq!(client.get_block_number().await?, block);
@@ -832,9 +829,8 @@ async fn delivery_verification_allocates_net_slot_penalties_without_recharging_c
             &address,
             &private_key,
             slot,
-            0.1,
             900,
-            5.0,
+            policy,
         )
         .await?;
         tokio::time::timeout(Duration::from_secs(10), async {
@@ -943,9 +939,8 @@ async fn delivery_verification_allocates_net_slot_penalties_without_recharging_c
             &address,
             &private_key,
             slot,
-            0.1,
             900,
-            5.0,
+            policy,
         )
         .await?;
         assert_eq!(client.get_block_number().await?, block);
