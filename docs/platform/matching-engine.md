@@ -88,10 +88,11 @@ on-chain match confirmation. This transition is not yet implemented.
 `MATCHING_ALGORITHM` selects the standard-market algorithm:
 
 - `pay_as_bid` (default): each accepted standard match is priced at the bid rate.
-- `pay_as_clear`: bids are sorted by descending energy_rate and offers by ascending energy_rate, then the
-  engine walks their cumulative energy tranches until the next bid price is
-  lower than the next offer price. The accepted cumulative quantity is the
-  clearing volume. Accepted standard matches share a price selected by
+- `pay_as_clear`: the engine processes offers from lowest to highest price,
+  filling each against the highest eligible bids from other owners. A skipped
+  bid can fill a later offer if all accepted trades still share a feasible price.
+  Only actual fills determine the clearing volume and marginal prices.
+  Accepted standard matches share a price selected by
   `PAY_AS_CLEAR_PRICING` (`max_offer`, `min_bid`, or `midpoint`, default
   `max_offer`). Supply exhaustion with price-eligible demand remaining uses the
   minimum accepted bid; demand exhaustion with price-eligible supply remaining

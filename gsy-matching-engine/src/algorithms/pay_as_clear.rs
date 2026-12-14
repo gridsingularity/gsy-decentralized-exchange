@@ -1,4 +1,4 @@
-use super::{ClearingPoint, PayAsClear};
+use super::PayAsClear;
 use crate::models::{BidOfferMatch, MatchingData, Order};
 use std::{fmt, str::FromStr};
 
@@ -10,8 +10,42 @@ pub enum PayAsClearPricing {
     Midpoint,
 }
 
+/// With both sides present, only a single owner across the entire book prevents
+/// every pairing. No need to compare each bid with each offer again.
+fn has_counterparties<'a>(
+    mut bids: impl Iterator<Item = &'a Order>,
+    mut offers: impl Iterator<Item = &'a Order>,
+) -> bool {
+    let (Some(bid), Some(offer)) = (bids.next(), offers.next()) else {
+        return false;
+    };
+    bid.created_by != offer.created_by
+        || bids
+            .chain(offers)
+            .any(|order| order.created_by != bid.created_by)
+}
+
 impl PayAsClearPricing {
-    fn clearing_price(self, max_offer: u64, min_bid: u64) -> u64 {
+    pub(super) fn clearing_price(
+        self,
+        bids: &[Order],
+        offers: &[Order],
+        max_offer: u64,
+        min_bid: u64,
+    ) -> u64 {
+        let remaining_bids = bids.iter().filter(|bid| bid.energy > 0);
+        let remaining_offers = offers.iter().filter(|offer| offer.energy > 0);
+        if !has_counterparties(remaining_bids, remaining_offers.clone()) {
+            // Only supply that could have served another owner counts after demand runs out.
+            let eligible_supply = remaining_offers.filter(|offer| offer.energy_rate <= min_bid);
+            return if has_counterparties(bids.iter(), eligible_supply) {
+                max_offer
+            } else {
+                min_bid
+            };
+        }
+
+        // Distinct counterparties remain, but prices crossed.
         match self {
             Self::MaxOffer => max_offer,
             Self::MinBid => min_bid,
@@ -47,74 +81,13 @@ impl FromStr for PayAsClearPricing {
     }
 }
 
-struct ClearingPointStats {
-    traded_energy: u64,
-    max_accepted_offer_rate: u64,
-    min_accepted_bid_rate: u64,
-    prices_crossed: bool,
-    has_remaining_demand: bool,
-    has_remaining_supply: bool,
-}
-
-impl ClearingPointStats {
-    fn get_pay_as_clear_pricing(&self, configured: PayAsClearPricing) -> PayAsClearPricing {
-        if self.prices_crossed {
-            return configured;
-        }
-        match (self.has_remaining_demand, self.has_remaining_supply) {
-            (true, false) => PayAsClearPricing::MinBid,
-            (false, true) => PayAsClearPricing::MaxOffer,
-            // Simultaneous exhaustion or no eligible remainder uses the marginal bid.
-            (false, false) => PayAsClearPricing::MinBid,
-            _ => configured,
-        }
-    }
-}
-
 impl MatchingData {
-    /// Calculate standard-market volume and price; trade allocation happens afterwards.
-    fn calculate_clearing_point(
-        &self,
-        bids: &[Order],
-        offers: &[Order],
-        pricing: PayAsClearPricing,
-    ) -> Option<ClearingPoint> {
-        let mut bids = bids.iter().collect::<Vec<_>>();
-        let mut offers = offers.iter().collect::<Vec<_>>();
-        bids.sort_by(|left, right| right.energy_rate.cmp(&left.energy_rate));
-        offers.sort_by(|left, right| left.energy_rate.cmp(&right.energy_rate));
-
-        let clearing_point_stats = walk_sorted_curves(&bids, &offers)?;
-        let pay_as_clear_pricing = clearing_point_stats.get_pay_as_clear_pricing(pricing);
-
-        Some(ClearingPoint {
-            traded_energy: clearing_point_stats.traded_energy,
-            clearing_price: pay_as_clear_pricing.clearing_price(
-                clearing_point_stats.max_accepted_offer_rate,
-                clearing_point_stats.min_accepted_bid_rate,
-            ),
-        })
-    }
-
-    fn match_standard_pay_as_clear(
-        &self,
-        bids: Vec<Order>,
-        offers: Vec<Order>,
-        pricing: PayAsClearPricing,
-    ) -> Vec<BidOfferMatch> {
-        let Some(clearing_point) = self.calculate_clearing_point(&bids, &offers, pricing) else {
-            return Vec::new();
-        };
-
-        self.match_standard_at_clearing_point(bids, offers, Some(clearing_point))
-    }
-
     /// Select standard-market pricing without changing the preceding preference phase.
     pub fn pay_as_clear_with_pricing(&mut self, pricing: PayAsClearPricing) -> Vec<BidOfferMatch> {
         let bids = self.bids().to_vec();
         let offers = self.offers().to_vec();
         let (mut matches, remaining_bids, remaining_offers) = self.match_preferences(bids, offers);
-        matches.extend(self.match_standard_pay_as_clear(remaining_bids, remaining_offers, pricing));
+        matches.extend(self.match_standard(remaining_bids, remaining_offers, Some(pricing)));
         matches
     }
 }
@@ -125,75 +98,6 @@ impl PayAsClear for MatchingData {
     fn pay_as_clear(&mut self) -> Vec<Self::Output> {
         self.pay_as_clear_with_pricing(PayAsClearPricing::default())
     }
-}
-
-/// Walk descending bids and ascending offers until prices cross or one side ends.
-fn walk_sorted_curves(bids: &[&Order], offers: &[&Order]) -> Option<ClearingPointStats> {
-    let mut bid_index = 0;
-    let mut offer_index = 0;
-    let mut bid_energy = bids.first().map(|bid| bid.energy).unwrap_or_default();
-    let mut offer_energy = offers.first().map(|offer| offer.energy).unwrap_or_default();
-    let mut traded_energy = 0u64;
-    let mut marginal_rates = None;
-    let mut prices_crossed = false;
-
-    while bid_index < bids.len() && offer_index < offers.len() {
-        if bid_energy == 0 {
-            bid_index += 1;
-            bid_energy = bids
-                .get(bid_index)
-                .map(|bid| bid.energy)
-                .unwrap_or_default();
-            continue;
-        }
-
-        if offer_energy == 0 {
-            offer_index += 1;
-            offer_energy = offers
-                .get(offer_index)
-                .map(|offer| offer.energy)
-                .unwrap_or_default();
-            continue;
-        }
-
-        let bid = bids[bid_index];
-        let offer = offers[offer_index];
-        if bid.energy_rate < offer.energy_rate {
-            prices_crossed = true;
-            break;
-        }
-
-        let accepted_energy = bid_energy.min(offer_energy);
-        traded_energy += accepted_energy;
-        marginal_rates = Some((offer.energy_rate, bid.energy_rate));
-        bid_energy -= accepted_energy;
-        offer_energy -= accepted_energy;
-    }
-
-    let (max_accepted_offer_rate, min_accepted_bid_rate) = marginal_rates?;
-    // Only price-eligible remainders trigger scarcity. The loop can stop before
-    // both cursors advance, so include later positive quantities too.
-    let has_remaining_demand = (bid_energy > 0
-        && bids[bid_index].energy_rate >= max_accepted_offer_rate)
-        || bids
-            .iter()
-            .skip(bid_index + 1)
-            .any(|bid| bid.energy > 0 && bid.energy_rate >= max_accepted_offer_rate);
-    let has_remaining_supply = (offer_energy > 0
-        && offers[offer_index].energy_rate <= min_accepted_bid_rate)
-        || offers
-            .iter()
-            .skip(offer_index + 1)
-            .any(|offer| offer.energy > 0 && offer.energy_rate <= min_accepted_bid_rate);
-
-    Some(ClearingPointStats {
-        traded_energy,
-        max_accepted_offer_rate,
-        min_accepted_bid_rate,
-        prices_crossed,
-        has_remaining_demand,
-        has_remaining_supply,
-    })
 }
 
 #[cfg(test)]
