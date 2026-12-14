@@ -1,21 +1,21 @@
-use primitives::ewds::dto::EwdsFacilityDto;
 use crate::certificates::query::{guarantees_of_origin, validate_window};
 use crate::db::DatabaseWrapper;
 use anyhow::Result;
 use chrono::{DateTime, Utc};
 use futures::future::{join, join_all};
+use primitives::certificates::LocalOriginRecord;
 use primitives::db_api_schema::profiles::{MeasurementPointType, MeasurementSchema};
 use primitives::ewds::channel::{
     route_request_by_operation, EwdsChannelPoller, EwdsChannelPollerConfig,
 };
 use primitives::ewds::dto::{
-    EwdsClearingResultDto, EwdsCommunityDto, EwdsErrorPayload, EwdsInboundMessage, EwdsMarketDto,
-    EwdsMeasurementDto, EwdsOrderDto, EwdsRequestEnvelope, EwdsResponseEnvelope, EwdsTradeDto,
-    FacilityMarketValidationRequest, IdMappingDto,
+    EwdsClearingResultDto, EwdsCommunityDto, EwdsErrorPayload, EwdsFacilityDto, EwdsInboundMessage,
+    EwdsMarketDto, EwdsMeasurementDto, EwdsOrderDto, EwdsRequestEnvelope, EwdsResponseEnvelope,
+    EwdsTradeDto, FacilityMarketValidationRequest, FacilityMarketValidationResult, IdMappingDto,
 };
 use primitives::ewds::{
-    client_id_for_suffix, env_var, remember_id, EwdsClient, EwdsClientConfig,
-    EwdsEventTopicConfig, EwdsEventType, EwdsOperation, EwdsTopicConfig,
+    client_id_for_suffix, env_var, remember_id, EwdsClient, EwdsClientConfig, EwdsEventTopicConfig,
+    EwdsEventType, EwdsOperation, EwdsTopicConfig,
 };
 use primitives::utils::{normalize_uuid, opt_rfc3339_to_datetime, validate_offchain_actor_id};
 use serde::{Deserialize, Serialize};
@@ -144,30 +144,35 @@ impl EwdsHandlerConfig {
     }
 }
 
-#[derive(Deserialize)]
-struct OrdersQueryPayload {
-    #[serde(alias = "marketId")]
-    #[serde(default)]
+struct MarketTimeFilter {
     market_id: Option<String>,
-    #[serde(alias = "startTime")]
-    #[serde(default)]
-    start_time: Option<String>,
-    #[serde(alias = "endTime")]
-    #[serde(default)]
-    end_time: Option<String>,
+    start_time: Option<DateTime<Utc>>,
+    end_time: Option<DateTime<Utc>>,
 }
 
-#[derive(Deserialize)]
-struct TradesQueryPayload {
-    #[serde(alias = "marketId")]
-    #[serde(default)]
-    market_id: Option<String>,
-    #[serde(alias = "startTime")]
-    #[serde(default)]
-    start_time: Option<String>,
-    #[serde(alias = "endTime")]
-    #[serde(default)]
-    end_time: Option<String>,
+fn market_time_filter(payload: Value) -> Result<MarketTimeFilter, EwdsErrorPayload> {
+    #[derive(Deserialize)]
+    struct Payload {
+        #[serde(alias = "marketId")]
+        market_id: Option<String>,
+        #[serde(alias = "startTime")]
+        start_time: Option<String>,
+        #[serde(alias = "endTime")]
+        end_time: Option<String>,
+    }
+
+    let query: Payload = serde_json::from_value(payload).map_err(invalid_request)?;
+    Ok(MarketTimeFilter {
+        market_id: query
+            .market_id
+            .as_deref()
+            .map(normalize_uuid)
+            .transpose()
+            .map_err(invalid_request)?,
+        start_time: opt_rfc3339_to_datetime(query.start_time.as_deref())
+            .map_err(invalid_request)?,
+        end_time: opt_rfc3339_to_datetime(query.end_time.as_deref()).map_err(invalid_request)?,
+    })
 }
 
 #[derive(Deserialize)]
@@ -397,7 +402,7 @@ async fn reject_mismatched_operation(
 }
 
 /// What a request is answered with: its records, or the error that rejects it.
-type Response = std::result::Result<Vec<Value>, EwdsErrorPayload>;
+type QueryResult<T> = Result<Vec<T>, EwdsErrorPayload>;
 
 /// Answers a request on the response topic of its operation.
 pub async fn handle_request(
@@ -411,70 +416,71 @@ pub async fn handle_request(
         operation,
         payload,
     } = envelope;
-    info!("Handling EWDS request");
+    let response_topic = &config.topics.for_operation(operation).response;
+    info!(response_topic, "Handling EWDS request");
 
     let response = match operation {
-        EwdsOperation::OrdersQuery => orders_query(db, payload).await,
-        EwdsOperation::TradesQuery => trades_query(db, payload).await,
-        EwdsOperation::MeasurementsQuery => measurements_query(db, payload).await,
-        EwdsOperation::CommunitiesQuery => communities_query(db).await,
-        EwdsOperation::IdsQuery => ids_query(db, payload).await,
-        EwdsOperation::ClearingResultsQuery => clearing_results_query(db, payload).await,
-        EwdsOperation::MarketsQuery => markets_query(db, payload).await,
-        EwdsOperation::FacilitiesQuery => facilities_query(db).await,
-        EwdsOperation::FacilitiesValidate => facilities_validate(db, payload).await,
-        EwdsOperation::GuaranteesOfOriginQuery => guarantees_of_origin_query(db, payload).await,
+        EwdsOperation::OrdersQuery => encode_records(&request_id, orders_query(db, payload).await),
+        EwdsOperation::TradesQuery => encode_records(&request_id, trades_query(db, payload).await),
+        EwdsOperation::MeasurementsQuery => {
+            encode_records(&request_id, measurements_query(db, payload).await)
+        }
+        EwdsOperation::CommunitiesQuery => encode_records(&request_id, communities_query(db).await),
+        EwdsOperation::IdsQuery => encode_records(&request_id, ids_query(db, payload).await),
+        EwdsOperation::ClearingResultsQuery => {
+            encode_records(&request_id, clearing_results_query(db, payload).await)
+        }
+        EwdsOperation::MarketsQuery => {
+            encode_records(&request_id, markets_query(db, payload).await)
+        }
+        EwdsOperation::FacilitiesQuery => encode_records(&request_id, facilities_query(db).await),
+        EwdsOperation::FacilitiesValidate => {
+            encode_records(&request_id, facilities_validate(db, payload).await)
+        }
+        EwdsOperation::GuaranteesOfOriginQuery => {
+            encode_records(&request_id, guarantees_of_origin_query(db, payload).await)
+        }
     };
-    let response_topic = &config.topics.for_operation(operation).response;
     send_response(client, config, request_id, response_topic, response).await
 }
 
-async fn orders_query(db: &DatabaseWrapper, payload: Value) -> Response {
-    let query: OrdersQueryPayload = serde_json::from_value(payload).map_err(invalid_request)?;
-    let market_id = query
-        .market_id
-        .as_deref()
-        .map(normalize_uuid)
-        .transpose()
-        .map_err(invalid_request)?;
-    let start_time = opt_rfc3339_to_datetime(query.start_time.as_deref()).map_err(invalid_request)?;
-    let end_time = opt_rfc3339_to_datetime(query.end_time.as_deref()).map_err(invalid_request)?;
-
+async fn orders_query(db: &DatabaseWrapper, payload: Value) -> QueryResult<EwdsOrderDto> {
+    let filter = market_time_filter(payload)?;
     let orders = db
         .orders()
-        .filter_orders(market_id, start_time, end_time)
+        .filter_orders(filter.market_id, filter.start_time, filter.end_time)
         .await
         .map_err(storage_unavailable)?;
-    records(orders.into_iter().map(EwdsOrderDto::from))
+    Ok(orders.into_iter().map(EwdsOrderDto::from).collect())
 }
 
-async fn trades_query(db: &DatabaseWrapper, payload: Value) -> Response {
-    let query: TradesQueryPayload = serde_json::from_value(payload).map_err(invalid_request)?;
-    let market_id = query
-        .market_id
-        .as_deref()
-        .map(normalize_uuid)
-        .transpose()
-        .map_err(invalid_request)?;
-    let start_time = opt_rfc3339_to_datetime(query.start_time.as_deref()).map_err(invalid_request)?;
-    let end_time = opt_rfc3339_to_datetime(query.end_time.as_deref()).map_err(invalid_request)?;
-    let range = validate_trades_query_range(market_id.as_deref(), start_time, end_time)?;
+async fn trades_query(db: &DatabaseWrapper, payload: Value) -> QueryResult<EwdsTradeDto> {
+    let filter = market_time_filter(payload)?;
+    let range = validate_trades_query_range(
+        filter.market_id.as_deref(),
+        filter.start_time,
+        filter.end_time,
+    )?;
 
     let trades = db
         .trades()
         .filter_trades(
-            market_id,
+            filter.market_id,
             range.as_ref().map(|range| range.start),
             range.map(|range| range.end),
         )
         .await
         .map_err(storage_unavailable)?;
-    records(trades.into_iter().map(EwdsTradeDto::from))
+    Ok(trades.into_iter().map(EwdsTradeDto::from).collect())
 }
 
-async fn measurements_query(db: &DatabaseWrapper, payload: Value) -> Response {
+async fn measurements_query(
+    db: &DatabaseWrapper,
+    payload: Value,
+) -> QueryResult<EwdsMeasurementDto> {
     let query: TimeRangePayload = serde_json::from_value(payload).map_err(invalid_request)?;
-    let start_time = opt_rfc3339_to_datetime(query.start_time.as_deref()).map_err(invalid_request)?;
+    let start_time =
+        opt_rfc3339_to_datetime(query.start_time.as_deref()).map_err(invalid_request)?;
     let end_time = opt_rfc3339_to_datetime(query.end_time.as_deref()).map_err(invalid_request)?;
     let facility_id = query
         .facility_id
@@ -492,29 +498,31 @@ async fn measurements_query(db: &DatabaseWrapper, payload: Value) -> Response {
     let measurements = fetch_measurements_from_timeseries(db, start_time, end_time)
         .await
         .map_err(storage_unavailable)?;
-    records(
-        measurements
-            .into_iter()
-            .filter(|measurement| {
-                facility_id
-                    .as_ref()
-                    .is_none_or(|id| measurement.facility_id == *id)
-            })
-            .filter(|measurement| {
-                community_uuid
-                    .as_ref()
-                    .is_none_or(|id| measurement.community_uuid == *id)
-            })
-            .map(EwdsMeasurementDto::from),
-    )
+    Ok(measurements
+        .into_iter()
+        .filter(|measurement| {
+            facility_id
+                .as_ref()
+                .is_none_or(|id| measurement.facility_id == *id)
+        })
+        .filter(|measurement| {
+            community_uuid
+                .as_ref()
+                .is_none_or(|id| measurement.community_uuid == *id)
+        })
+        .map(EwdsMeasurementDto::from)
+        .collect())
 }
 
-async fn communities_query(db: &DatabaseWrapper) -> Response {
+async fn communities_query(db: &DatabaseWrapper) -> QueryResult<EwdsCommunityDto> {
     let communities = db.communities().get().await.map_err(storage_unavailable)?;
-    records(communities.into_iter().map(EwdsCommunityDto::from))
+    Ok(communities
+        .into_iter()
+        .map(EwdsCommunityDto::from)
+        .collect())
 }
 
-async fn ids_query(db: &DatabaseWrapper, payload: Value) -> Response {
+async fn ids_query(db: &DatabaseWrapper, payload: Value) -> QueryResult<IdMappingDto> {
     let query: IdsQueryPayload = serde_json::from_value(payload).map_err(invalid_request)?;
     let offchain_id = validate_offchain_actor_id(&query.offchain_id).map_err(invalid_request)?;
 
@@ -523,10 +531,13 @@ async fn ids_query(db: &DatabaseWrapper, payload: Value) -> Response {
         .get_or_create(offchain_id)
         .await
         .map_err(storage_unavailable)?;
-    records([IdMappingDto::from(mapping)])
+    Ok(vec![IdMappingDto::from(mapping)])
 }
 
-async fn clearing_results_query(db: &DatabaseWrapper, payload: Value) -> Response {
+async fn clearing_results_query(
+    db: &DatabaseWrapper,
+    payload: Value,
+) -> QueryResult<EwdsClearingResultDto> {
     let query: ClearingResultsPayload = serde_json::from_value(payload).map_err(invalid_request)?;
     let market_id = normalize_uuid(&query.market_id).map_err(invalid_request)?;
 
@@ -535,14 +546,13 @@ async fn clearing_results_query(db: &DatabaseWrapper, payload: Value) -> Respons
         .get_by_market(&market_id)
         .await
         .map_err(storage_unavailable)?;
-    records(
-        clearing_results
-            .into_iter()
-            .map(EwdsClearingResultDto::from),
-    )
+    Ok(clearing_results
+        .into_iter()
+        .map(EwdsClearingResultDto::from)
+        .collect())
 }
 
-async fn markets_query(db: &DatabaseWrapper, payload: Value) -> Response {
+async fn markets_query(db: &DatabaseWrapper, payload: Value) -> QueryResult<EwdsMarketDto> {
     let query: MarketsQueryPayload = serde_json::from_value(payload).map_err(invalid_request)?;
     // Market IDs are UUIDv4s; community IDs are opaque and case-sensitive.
     let market_id = query
@@ -557,11 +567,11 @@ async fn markets_query(db: &DatabaseWrapper, payload: Value) -> Response {
         .map(validate_offchain_actor_id)
         .transpose()
         .map_err(invalid_request)?;
-    let start_time = opt_rfc3339_to_datetime(query.start_time.as_deref()).map_err(invalid_request)?;
+    let start_time =
+        opt_rfc3339_to_datetime(query.start_time.as_deref()).map_err(invalid_request)?;
     let end_time = opt_rfc3339_to_datetime(query.end_time.as_deref()).map_err(invalid_request)?;
 
-    let markets = db
-        .markets()
+    db.markets()
         .filter(market_id, community_id, start_time, end_time)
         .await
         .and_then(|rows| {
@@ -569,21 +579,22 @@ async fn markets_query(db: &DatabaseWrapper, payload: Value) -> Response {
                 .map(EwdsMarketDto::try_from)
                 .collect::<Result<Vec<_>>>()
         })
-        .map_err(storage_unavailable)?;
-    records(markets)
+        .map_err(storage_unavailable)
 }
 
-async fn facilities_query(db: &DatabaseWrapper) -> Response {
+async fn facilities_query(db: &DatabaseWrapper) -> QueryResult<EwdsFacilityDto> {
     let facilities = db.facilities().get().await.map_err(storage_unavailable)?;
-    records(facilities.into_iter().map(EwdsFacilityDto::from))
+    Ok(facilities.into_iter().map(EwdsFacilityDto::from).collect())
 }
 
-async fn facilities_validate(db: &DatabaseWrapper, payload: Value) -> Response {
+async fn facilities_validate(
+    db: &DatabaseWrapper,
+    payload: Value,
+) -> QueryResult<FacilityMarketValidationResult> {
     let requests: Vec<FacilityMarketValidationRequest> =
         serde_json::from_value(payload).map_err(invalid_request)?;
 
-    let results = db
-        .validate_facility_markets(&requests)
+    db.validate_facility_markets(&requests)
         .await
         .map_err(|error| {
             error!(error = %format_args!("{error:#}"), "EWDS facility validation failed");
@@ -591,19 +602,20 @@ async fn facilities_validate(db: &DatabaseWrapper, payload: Value) -> Response {
                 code: "VALIDATION_UNAVAILABLE".to_string(),
                 message: "Facility validation could not read the stored topology".to_string(),
             }
-        })?;
-    records(results)
+        })
 }
 
-async fn guarantees_of_origin_query(db: &DatabaseWrapper, payload: Value) -> Response {
+async fn guarantees_of_origin_query(
+    db: &DatabaseWrapper,
+    payload: Value,
+) -> QueryResult<LocalOriginRecord> {
     let query: GuaranteesOfOriginPayload =
         serde_json::from_value(payload).map_err(invalid_request)?;
     let window = validate_window(query.start_time, query.end_time).map_err(invalid_request)?;
 
-    let certificates = guarantees_of_origin(db, window)
+    guarantees_of_origin(db, window)
         .await
-        .map_err(storage_unavailable)?;
-    records(certificates)
+        .map_err(storage_unavailable)
 }
 
 async fn fetch_measurements_from_timeseries(
@@ -640,12 +652,22 @@ async fn fetch_measurements_from_timeseries(
         .collect())
 }
 
-/// The records of a successful response.
-fn records<T: Serialize>(rows: impl IntoIterator<Item = T>) -> Response {
-    rows.into_iter()
-        .map(serde_json::to_value)
-        .collect::<serde_json::Result<_>>()
-        .map_err(|error| storage_unavailable(error.into()))
+/// Serialize the typed records directly into the response envelope.
+fn encode_records<T: Serialize>(
+    request_id: &str,
+    result: QueryResult<T>,
+) -> Result<String, EwdsErrorPayload> {
+    let data = result?;
+    let count = data.len();
+    let payload = serde_json::to_string(&EwdsResponseEnvelope {
+        request_id: request_id.to_owned(),
+        success: true,
+        data,
+        error: None,
+    })
+    .map_err(|error| storage_unavailable(error.into()))?;
+    info!(records = count, "Publishing EWDS response");
+    Ok(payload)
 }
 
 /// Rejects a request whose payload is invalid.
@@ -673,18 +695,10 @@ async fn send_response(
     config: &EwdsHandlerConfig,
     request_id: String,
     topic_name: &str,
-    response: Response,
+    response: Result<String, EwdsErrorPayload>,
 ) -> Result<()> {
-    let envelope = match response {
-        Ok(data) => {
-            info!(topic_name, records = data.len(), "Publishing EWDS response");
-            EwdsResponseEnvelope {
-                request_id: request_id.clone(),
-                success: true,
-                data,
-                error: None,
-            }
-        }
+    let payload = match response {
+        Ok(payload) => payload,
         Err(error) => {
             warn!(
                 topic_name,
@@ -692,21 +706,16 @@ async fn send_response(
                 reason = %error.message,
                 "Rejecting EWDS request"
             );
-            EwdsResponseEnvelope {
+            serde_json::to_string(&EwdsResponseEnvelope::<()> {
                 request_id: request_id.clone(),
                 success: false,
                 data: Vec::new(),
                 error: Some(error),
-            }
+            })?
         }
     };
 
     client
-        .publish(
-            &config.response_fqcn,
-            topic_name,
-            &request_id,
-            serde_json::to_string(&envelope)?,
-        )
+        .publish(&config.response_fqcn, topic_name, &request_id, payload)
         .await
 }

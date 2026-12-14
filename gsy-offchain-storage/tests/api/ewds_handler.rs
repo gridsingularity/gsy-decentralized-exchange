@@ -172,7 +172,7 @@ async fn invalid_request_does_not_discard_the_rest_of_a_polled_batch() {
 // --- OrdersQuery ----------------------------------------------------
 
 #[tokio::test]
-async fn orders_query_success() {
+async fn orders_query_allows_an_open_ended_range() {
     let app = init_app().await;
     let server = mock_gateway().await;
     let config = test_config(server.uri());
@@ -180,36 +180,37 @@ async fn orders_query_success() {
     let env = envelope(
         EwdsOperation::OrdersQuery,
         "req-orders-1",
-        json!({ "marketId": "11111111-1111-4111-8111-111111111111" }),
+        json!({ "start_time": trades_time(0) }),
     );
 
     handle_request(&app.db_wrapper, &config.ewds_client(), &config, env)
         .await
         .unwrap();
 
-    let _data = captured_data(&server).await;
+    assert!(captured_data(&server).await.is_empty());
 
     stop_app(app).await;
 }
 
 #[tokio::test]
-async fn orders_query_bad_payload_errors() {
+async fn orders_and_trades_reject_malformed_time_filters() {
     let app = init_app().await;
-    let server = mock_gateway().await;
-    let config = test_config(server.uri());
-
-    let env = envelope(
-        EwdsOperation::OrdersQuery,
-        "req-orders-bad",
-        json!({ "startTime": 0 }),
-    );
-
-    handle_request(&app.db_wrapper, &config.ewds_client(), &config, env)
-        .await
-        .unwrap();
-    let response = captured_envelope(&server).await;
-    assert_eq!(response["success"], false);
-    assert_eq!(response["error"]["code"], "invalid_request");
+    for operation in [EwdsOperation::OrdersQuery, EwdsOperation::TradesQuery] {
+        for payload in [
+            json!({ "startTime": 0 }),
+            json!({ "endTime": 9_999_999_999u64 }),
+            json!({ "start_time": "invalid" }),
+            json!({ "end_time": "invalid" }),
+        ] {
+            let server = mock_gateway().await;
+            let config = test_config(server.uri());
+            let env = envelope(operation, "bad-time", payload);
+            handle_request(&app.db_wrapper, &config.ewds_client(), &config, env)
+                .await
+                .unwrap();
+            assert_invalid_request(&server, "bad-time").await;
+        }
+    }
 
     stop_app(app).await;
 }
@@ -673,6 +674,7 @@ async fn trades_query_filters_by_market_id() {
             "endTime": trades_time(3_600),
         }),
         json!({ "marketId": "aaaaaaaa-aaaa-4aaa-8aaa-aaaaaaaaaaaa" }),
+        json!({ "market_id": "AAAAAAAA-AAAA-4AAA-8AAA-AAAAAAAAAAAA" }),
     ] {
         let server = mock_gateway().await;
         let config = test_config(server.uri());
@@ -689,28 +691,6 @@ async fn trades_query_filters_by_market_id() {
         assert_eq!(data.len(), 1, "{payload}");
         assert_eq!(data[0]["tradeId"], json!("TRADE-EWDS-A"), "{payload}");
     }
-
-    stop_app(app).await;
-}
-
-#[tokio::test]
-async fn trades_query_bad_payload_errors() {
-    let app = init_app().await;
-    let server = mock_gateway().await;
-    let config = test_config(server.uri());
-
-    let env = envelope(
-        EwdsOperation::TradesQuery,
-        "req-trades-bad",
-        json!({ "endTime": 9_999_999_999u64 }),
-    );
-
-    handle_request(&app.db_wrapper, &config.ewds_client(), &config, env)
-        .await
-        .unwrap();
-    let response = captured_envelope(&server).await;
-    assert_eq!(response["success"], false);
-    assert_eq!(response["error"]["code"], "invalid_request");
 
     stop_app(app).await;
 }
