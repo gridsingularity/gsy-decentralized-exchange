@@ -66,7 +66,8 @@ async fn a_market_closing_during_storage_reads_is_excluded_from_the_batch() {
             },
         )
     }));
-    prepared.retain_open_markets(markets.keys().cloned().collect(), &markets, 10);
+    let due_markets = prepared.retain_open_markets(markets.keys().cloned().collect(), &markets, 10);
+    assert_eq!(due_markets, HashSet::from([entity_id(20)]));
     assert_books(prepared, vec![(20, 100)]);
 }
 
