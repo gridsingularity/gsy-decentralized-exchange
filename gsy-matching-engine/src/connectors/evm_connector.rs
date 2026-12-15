@@ -39,6 +39,29 @@ struct PreparedOrders {
     by_order_id: HashMap<String, DbOrderSchema>,
 }
 
+impl PreparedOrders {
+    fn retain_open_markets(
+        &mut self,
+        mut due: HashSet<String>,
+        markets: &HashMap<String, TrackedMarket>,
+        now: u64,
+    ) {
+        // Storage reads can outlast a market. A closed order reverts the entire batch.
+        due.retain(|id| {
+            markets
+                .get(id)
+                .is_some_and(|market| now < market.closing_time)
+        });
+        info!("Clearing {} market(s): {:?}", due.len(), due);
+        self.open_bids
+            .retain(|order| due.contains(&order.market_id));
+        self.open_offers
+            .retain(|order| due.contains(&order.market_id));
+        self.by_order_id
+            .retain(|_, order| due.contains(&order.market_id));
+    }
+}
+
 #[derive(Default)]
 pub struct ClearingResult {
     pub market_id: Option<String>,
@@ -111,16 +134,7 @@ async fn match_and_submit(
         order_books.len()
     );
 
-    let mut matches_per_market = Vec::new();
-    for (matching_algorithm, order_books) in group_by_matching_algorithm(order_books, markets) {
-        let matches = match_order_books(order_books, &matching_algorithm, pay_as_clear_pricing)?;
-        info!(
-            "Generated matches for {} markets using {}",
-            matches.len(),
-            matching_algorithm
-        );
-        matches_per_market.extend(matches);
-    }
+    let matches_per_market = match_markets(order_books, markets, pay_as_clear_pricing)?;
     if matches_per_market.is_empty() {
         info!("No matches generated");
         return Ok(());
@@ -174,15 +188,16 @@ pub fn markets_due_for_clearing(
         .collect()
 }
 
-/// Groups the order books by the matching algorithm of their market. Books of
-/// markets that are not tracked are left out.
-pub fn group_by_matching_algorithm(
+/// Match each market with its own algorithm, leaving untracked and AMM markets out.
+pub fn match_markets(
     order_books: Vec<MatchingData>,
     markets: &HashMap<String, TrackedMarket>,
-) -> HashMap<MatchingAlgorithm, Vec<MatchingData>> {
+    pay_as_clear_pricing: PayAsClearPricing,
+) -> Result<Vec<MarketMatches>> {
     let mut groups: HashMap<MatchingAlgorithm, Vec<MatchingData>> = HashMap::new();
     for order_book in order_books {
         match markets.get(order_book.market_id()) {
+            Some(market) if market.matching_algorithm == MatchingAlgorithm::AMM => continue,
             Some(market) => groups
                 .entry(market.matching_algorithm)
                 .or_default()
@@ -193,7 +208,17 @@ pub fn group_by_matching_algorithm(
             ),
         }
     }
-    groups
+    let mut matches = Vec::new();
+    for (algorithm, books) in groups {
+        let results = match_order_books(books, &algorithm, pay_as_clear_pricing)?;
+        info!(
+            "Generated matches for {} markets using {}",
+            results.len(),
+            algorithm
+        );
+        matches.extend(results);
+    }
+    Ok(matches)
 }
 
 /// Clears every market at the times `clearing_schedule` derives from the
@@ -214,6 +239,7 @@ async fn run_clearing_schedule(
     clearing_schedule: ClearingSchedule,
 ) -> Result<()> {
     let mut markets: HashMap<String, TrackedMarket> = HashMap::new();
+    let mut pending_lookups = HashMap::new();
     // Clearing times before the start are not made up for.
     let mut last_discovery = current_unix_time();
     let mut next_discovery = last_discovery;
@@ -233,6 +259,7 @@ async fn run_clearing_schedule(
                         offchain_storage_client,
                         &orders,
                         &mut markets,
+                        &mut pending_lookups,
                         last_discovery,
                     )
                     .await;
@@ -262,13 +289,7 @@ async fn run_clearing_schedule(
                             market.checked_until = now;
                         }
                     }
-                    info!("Clearing {} market(s): {:?}", due_markets.len(), due_markets);
-                    orders
-                        .open_bids
-                        .retain(|order| due_markets.contains(&order.market_id));
-                    orders
-                        .open_offers
-                        .retain(|order| due_markets.contains(&order.market_id));
+                    orders.retain_open_markets(due_markets, &markets, current_unix_time());
                     if let Err(error) = match_and_submit(
                         orders,
                         evm_node_url,
@@ -300,6 +321,7 @@ async fn discover_markets(
     offchain_storage_client: &OffchainStorageClient,
     orders: &PreparedOrders,
     markets: &mut HashMap<String, TrackedMarket>,
+    pending_lookups: &mut HashMap<String, u64>,
     checked_until: u64,
 ) {
     let order_market_ids: HashSet<&String> = orders
@@ -309,11 +331,16 @@ async fn discover_markets(
         .map(|order| &order.market_id)
         .collect();
     markets.retain(|market_id, _| order_market_ids.contains(market_id));
+    pending_lookups.retain(|market_id, _| order_market_ids.contains(market_id));
 
     for market_id in order_market_ids {
         if markets.contains_key(market_id) {
             continue;
         }
+        // A failed lookup must not move this market's cursor past a clearing.
+        let checked_until = *pending_lookups
+            .entry(market_id.clone())
+            .or_insert(checked_until);
         let market = match offchain_storage_client.fetch_market(market_id).await {
             Ok(Some(market)) => market,
             Ok(None) => {
@@ -336,6 +363,7 @@ async fn discover_markets(
             datetime_to_epoch(&market.closing_time),
         ) {
             (Ok(opening_time), Ok(closing_time)) => {
+                pending_lookups.remove(market_id);
                 info!(
                     "Market {} ({}) is open from {} to {}",
                     market_id, market.matching_algorithm, opening_time, closing_time

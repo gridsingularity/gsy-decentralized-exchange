@@ -40,8 +40,8 @@ window and matching algorithm, comes from off-chain storage. Consequently:
 - A market without open orders is not cleared and produces no clearing result.
 - The first orders of a market are noticed up to `5s` after they are stored, so
   a clearing of a market that had no orders before can run up to `5s` late.
-- A market whose record cannot be read is not cleared until a later discovery
-  reads it.
+- If a market lookup fails, the engine retries at the next discovery. A missed
+  clearing is still due if the market is open when the lookup succeeds.
 - A market stays tracked while it has open orders, also after it closed, so
   its record is read only once. A closed market is never cleared.
 - A clearing whose orders cannot be read is retried every second until the
@@ -179,7 +179,8 @@ selected the best available counterpart. See
     supported; used by every pay-as-clear market)
   - `CLEARINGS_PER_MARKET` (optional; defaults to `1`, must be greater than
     `0`)
-  - `FINAL_CLEARING_LEAD_SECONDS` (optional; defaults to `20`)
+  - `FINAL_CLEARING_LEAD_SECONDS` (optional; defaults to `20`, must be greater
+    than `0` because the market is closed at its closing time)
 
 Any market can use pay-as-clear, so an invalid value of one of these three
 variables stops the engine at startup. An empty clearing variable takes its

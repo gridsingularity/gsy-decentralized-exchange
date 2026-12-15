@@ -7,8 +7,7 @@
 //! them.
 
 use std::env;
-use std::fmt;
-use std::str::FromStr;
+use std::num::NonZeroU64;
 use std::time::{SystemTime, UNIX_EPOCH};
 
 pub const CLEARINGS_PER_MARKET: &str = "CLEARINGS_PER_MARKET";
@@ -39,20 +38,16 @@ impl ClearingSchedule {
     /// Reads the schedule from the environment. An unset or empty variable
     /// takes its default.
     pub fn from_env() -> Result<Self, String> {
-        let clearings_per_market =
-            read_env::<u64>(CLEARINGS_PER_MARKET)?.unwrap_or(DEFAULT_CLEARINGS_PER_MARKET);
-        if clearings_per_market == 0 {
-            return Err(format!(
-                "Invalid {}: must be greater than 0",
-                CLEARINGS_PER_MARKET
-            ));
-        }
-        let final_clearing_lead_seconds = read_env::<u64>(FINAL_CLEARING_LEAD_SECONDS)?
-            .unwrap_or(DEFAULT_FINAL_CLEARING_LEAD_SECONDS);
-
         Ok(Self {
-            clearings_per_market,
-            final_clearing_lead_seconds,
+            clearings_per_market: read_positive(
+                CLEARINGS_PER_MARKET,
+                DEFAULT_CLEARINGS_PER_MARKET,
+            )?,
+            // The market is already closed at closing_time itself.
+            final_clearing_lead_seconds: read_positive(
+                FINAL_CLEARING_LEAD_SECONDS,
+                DEFAULT_FINAL_CLEARING_LEAD_SECONDS,
+            )?,
         })
     }
 
@@ -103,19 +98,15 @@ pub fn current_unix_time() -> u64 {
         .as_secs()
 }
 
-fn read_env<T>(name: &str) -> Result<Option<T>, String>
-where
-    T: FromStr,
-    T::Err: fmt::Display,
-{
+fn read_positive(name: &str, default: u64) -> Result<u64, String> {
     match env::var(name) {
-        Ok(value) if value.trim().is_empty() => Ok(None),
+        Ok(value) if value.trim().is_empty() => Ok(default),
         Ok(value) => value
             .trim()
-            .parse::<T>()
-            .map(Some)
+            .parse::<NonZeroU64>()
+            .map(NonZeroU64::get)
             .map_err(|error| format!("Invalid {}: {}", name, error)),
-        Err(env::VarError::NotPresent) => Ok(None),
+        Err(env::VarError::NotPresent) => Ok(default),
         Err(error) => Err(format!("Invalid {}: {}", name, error)),
     }
 }

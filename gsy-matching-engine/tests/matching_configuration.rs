@@ -147,6 +147,7 @@ fn invalid_clearing_schedule_fails_before_connecting() {
     for (name, value) in [
         ("CLEARINGS_PER_MARKET", "0"),
         ("CLEARINGS_PER_MARKET", "three"),
+        ("FINAL_CLEARING_LEAD_SECONDS", "0"),
         ("FINAL_CLEARING_LEAD_SECONDS", "-1"),
     ] {
         let (success, output) = startup_output_with(None, &[(name, value)]);

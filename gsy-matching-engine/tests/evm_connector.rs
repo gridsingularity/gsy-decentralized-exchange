@@ -1,7 +1,7 @@
 use gsy_matching_engine::algorithms::PayAsClearPricing;
 use gsy_matching_engine::connectors::evm_connector::{
-    group_by_matching_algorithm, markets_due_for_clearing, match_order_books,
-    partition_orders_by_market_slot, TrackedMarket,
+    markets_due_for_clearing, match_markets, match_order_books, partition_orders_by_market_slot,
+    TrackedMarket,
 };
 use gsy_matching_engine::models::Order;
 use primitives::db_api_schema::orders::{OrderEnum, OrderStatus};
@@ -335,13 +335,23 @@ fn every_algorithm_but_amm_is_cleared_at_the_clearing_times() {
 }
 
 #[test]
-fn order_books_are_grouped_by_the_algorithm_of_their_market() {
+fn mixed_books_use_their_markets_prices_and_skip_amm_and_unknown_markets() {
     let order_books = partition_orders_by_market_slot(
         (1..=4)
-            .map(|market| order(market, OrderEnum::Bid, market, 100))
+            .map(|market| {
+                let mut bid = order(market, OrderEnum::Bid, market, 100);
+                bid.energy_rate = 20;
+                bid
+            })
             .collect(),
         (1..=4)
-            .map(|market| order(10 + market, OrderEnum::Offer, market, 100))
+            .map(|market| {
+                let mut offer = order(10 + market, OrderEnum::Offer, market, 100);
+                offer.energy_rate = 10;
+                // Surplus supply makes pay-as-clear use the marginal offer.
+                offer.energy = 2;
+                offer
+            })
             .collect(),
     )
     .expect("partitioned orders should be valid");
@@ -349,22 +359,24 @@ fn order_books_are_grouped_by_the_algorithm_of_their_market() {
     let markets = HashMap::from([
         (id(1), tracked_market(MatchingAlgorithm::PayAsBid)),
         (id(2), tracked_market(MatchingAlgorithm::PayAsClear)),
-        (id(3), tracked_market(MatchingAlgorithm::PayAsBid)),
+        (id(3), tracked_market(MatchingAlgorithm::AMM)),
     ]);
 
-    let groups = group_by_matching_algorithm(order_books, &markets);
-    let market_ids = |algorithm: MatchingAlgorithm| {
-        let mut market_ids = groups[&algorithm]
-            .iter()
-            .map(|order_book| order_book.market_id().to_string())
-            .collect::<Vec<_>>();
-        market_ids.sort();
-        market_ids
-    };
-
-    assert_eq!(groups.len(), 2);
-    assert_eq!(market_ids(MatchingAlgorithm::PayAsBid), vec![id(1), id(3)]);
-    assert_eq!(market_ids(MatchingAlgorithm::PayAsClear), vec![id(2)]);
+    let matches = match_markets(order_books, &markets, PayAsClearPricing::MaxOffer).unwrap();
+    assert_eq!(matches.len(), 2);
+    let prices = matches
+        .into_iter()
+        .map(|market| {
+            assert_eq!(market.bid_offer_matches.len(), 1);
+            let trade = &market.bid_offer_matches[0];
+            assert_eq!(
+                market.clearing_result.clearing_price,
+                Some(trade.energy_rate)
+            );
+            (trade.market_id.clone(), trade.energy_rate)
+        })
+        .collect::<HashMap<_, _>>();
+    assert_eq!(prices, HashMap::from([(id(1), 20), (id(2), 10)]));
 }
 
 #[test]

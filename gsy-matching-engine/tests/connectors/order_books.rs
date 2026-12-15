@@ -53,6 +53,24 @@ fn assert_books(prepared: PreparedOrders, expected: Vec<(u8, u64)>) {
 }
 
 #[tokio::test]
+async fn a_market_closing_during_storage_reads_is_excluded_from_the_batch() {
+    let mut prepared = prepare_market_orders(books()).await.unwrap();
+    let markets = HashMap::from([10, 20].map(|market| {
+        (
+            entity_id(market),
+            TrackedMarket {
+                matching_algorithm: MatchingAlgorithm::PayAsBid,
+                opening_time: 0,
+                closing_time: u64::from(market),
+                checked_until: 0,
+            },
+        )
+    }));
+    prepared.retain_open_markets(markets.keys().cloned().collect(), &markets, 10);
+    assert_books(prepared, vec![(20, 100)]);
+}
+
+#[tokio::test]
 async fn valid_listener_orders_remain_matchable() {
     assert_books(
         prepare_market_orders(books()).await.unwrap(),

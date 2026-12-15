@@ -68,6 +68,7 @@ fn an_invalid_schedule_names_its_variable() {
     for (name, value) in [
         (CLEARINGS_PER_MARKET, "0"),
         (CLEARINGS_PER_MARKET, "three"),
+        (FINAL_CLEARING_LEAD_SECONDS, "0"),
         (FINAL_CLEARING_LEAD_SECONDS, "-1"),
     ] {
         let error = schedule_from_env(&[(name, value)]).unwrap_err();

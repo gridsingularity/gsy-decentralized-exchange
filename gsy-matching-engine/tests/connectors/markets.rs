@@ -96,6 +96,7 @@ async fn discovery_tracks_the_algorithm_and_window_of_each_market() {
         &client(&server),
         &orders(&[1, 2, 3]),
         &mut markets,
+        &mut HashMap::new(),
         LAST_DISCOVERY,
     )
     .await;
@@ -120,11 +121,13 @@ async fn discovery_tracks_the_algorithm_and_window_of_each_market() {
 }
 
 #[tokio::test]
-async fn a_market_whose_record_cannot_be_read_is_fetched_again_at_the_next_discovery() {
+async fn a_failed_lookup_does_not_skip_the_final_clearing() {
     let server = MockServer::start().await;
     let client = client(&server);
     let mut markets = HashMap::new();
 
+    let mut pending = HashMap::new();
+    let final_round = CLOSING - 20;
     // A failed request, then no record (the mock server answers 404).
     Mock::given(method("GET"))
         .and(path("/market"))
@@ -132,21 +135,44 @@ async fn a_market_whose_record_cannot_be_read_is_fetched_again_at_the_next_disco
         .up_to_n_times(1)
         .mount(&server)
         .await;
-    discover_markets(&client, &orders(&[1]), &mut markets, LAST_DISCOVERY).await;
+    discover_markets(
+        &client,
+        &orders(&[1]),
+        &mut markets,
+        &mut pending,
+        final_round - 5,
+    )
+    .await;
     assert!(markets.is_empty());
-    discover_markets(&client, &orders(&[1]), &mut markets, LAST_DISCOVERY + 5).await;
+    discover_markets(
+        &client,
+        &orders(&[1]),
+        &mut markets,
+        &mut pending,
+        final_round,
+    )
+    .await;
     assert!(markets.is_empty());
 
     market_record(1, MatchingAlgorithm::PayAsBid)
         .mount(&server)
         .await;
-    discover_markets(&client, &orders(&[1]), &mut markets, LAST_DISCOVERY + 10).await;
+    discover_markets(
+        &client,
+        &orders(&[1]),
+        &mut markets,
+        &mut pending,
+        final_round + 5,
+    )
+    .await;
+    assert!(pending.is_empty());
     assert_eq!(
-        markets,
-        HashMap::from([(
-            market_id(1),
-            tracked(MatchingAlgorithm::PayAsBid, LAST_DISCOVERY + 10)
-        )])
+        markets[&market_id(1)].matching_algorithm,
+        MatchingAlgorithm::PayAsBid
+    );
+    assert_eq!(
+        markets_due_for_clearing(&markets, &ClearingSchedule::default(), final_round + 10),
+        HashSet::from([market_id(1)])
     );
 }
 
@@ -164,8 +190,23 @@ async fn a_tracked_market_is_not_fetched_again_and_is_dropped_without_open_order
     let client = client(&server);
     let mut markets = HashMap::new();
 
-    discover_markets(&client, &orders(&[1, 2]), &mut markets, LAST_DISCOVERY).await;
-    discover_markets(&client, &orders(&[1]), &mut markets, LAST_DISCOVERY + 5).await;
+    let mut pending = HashMap::new();
+    discover_markets(
+        &client,
+        &orders(&[1, 2]),
+        &mut markets,
+        &mut pending,
+        LAST_DISCOVERY,
+    )
+    .await;
+    discover_markets(
+        &client,
+        &orders(&[1]),
+        &mut markets,
+        &mut pending,
+        LAST_DISCOVERY + 5,
+    )
+    .await;
 
     // Market 1 keeps the cursor of its first discovery.
     assert_eq!(
