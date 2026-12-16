@@ -42,23 +42,23 @@ struct PreparedOrders {
 impl PreparedOrders {
     fn retain_open_markets(
         &mut self,
-        mut due: HashSet<String>,
+        mut due_markets: HashSet<String>,
         markets: &HashMap<String, TrackedMarket>,
         now: u64,
-    ) {
+    ) -> HashSet<String> {
         // Storage reads can outlast a market. A closed order reverts the entire batch.
-        due.retain(|id| {
+        due_markets.retain(|id| {
             markets
                 .get(id)
                 .is_some_and(|market| now < market.closing_time)
         });
-        info!("Clearing {} market(s): {:?}", due.len(), due);
         self.open_bids
-            .retain(|order| due.contains(&order.market_id));
+            .retain(|order| due_markets.contains(&order.market_id));
         self.open_offers
-            .retain(|order| due.contains(&order.market_id));
+            .retain(|order| due_markets.contains(&order.market_id));
         self.by_order_id
-            .retain(|_, order| due.contains(&order.market_id));
+            .retain(|_, order| due_markets.contains(&order.market_id));
+        due_markets
     }
 }
 
@@ -304,7 +304,9 @@ pub async fn evm_subscribe(
                             market.checked_until = now;
                         }
                     }
-                    orders.retain_open_markets(due_markets, &markets, current_unix_time());
+                    let due_markets =
+                        orders.retain_open_markets(due_markets, &markets, current_unix_time());
+                    info!("Clearing {} market(s): {due_markets:?}", due_markets.len());
                     if let Err(error) = match_and_submit(
                         orders,
                         &node_url,
