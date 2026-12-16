@@ -99,10 +99,11 @@ async fn authenticated_journal_is_private_and_stale_writes_cannot_replace_or_reo
         400
     );
     let server = mock_gateway().await;
+    let config = test_config(server.uri());
     gsy_offchain_storage::ewds_handler::handle_request(
         &app.db_wrapper,
-        &client,
-        &test_config(server.uri()),
+        &config.ewds_client(),
+        &config,
         EwdsRequestEnvelope {
             request_id: "journal".into(),
             operation: EwdsOperation::RecoverySync,

@@ -65,10 +65,11 @@ async fn verification_backlog_survives_restart_and_contains_only_unverified_chai
         ),
     ] {
         let server = crate::ewds_handler::mock_gateway().await;
+        let config = crate::ewds_handler::test_config(server.uri());
         gsy_offchain_storage::ewds_handler::handle_request(
             &app.db_wrapper,
-            &reqwest::Client::new(),
-            &crate::ewds_handler::test_config(server.uri()),
+            &config.ewds_client(),
+            &config,
             EwdsRequestEnvelope {
                 request_id: "recovery".into(),
                 operation,
@@ -174,7 +175,7 @@ async fn imports_normalize_entity_ids_and_preserve_offchain_parties_for_queries_
         let config = crate::ewds_handler::test_config(gateway.uri());
         gsy_offchain_storage::ewds_handler::handle_request(
             &app.db_wrapper,
-            &client,
+            &config.ewds_client(),
             &config,
             primitives::ewds::dto::EwdsRequestEnvelope {
                 request_id: "mixed-trade".into(),
