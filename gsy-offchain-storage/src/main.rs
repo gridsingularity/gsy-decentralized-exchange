@@ -52,7 +52,7 @@ async fn main() -> Result<(), anyhow::Error> {
         db: db_for_listener,
         event_publisher,
     };
-    handler.set_projection_ready(false).await?;
+    handler.set_catching_up(true).await?;
     workers.spawn(async move {
         let listener = GsyEthersListener::new(listener_config, handler);
         listener.run().await?;

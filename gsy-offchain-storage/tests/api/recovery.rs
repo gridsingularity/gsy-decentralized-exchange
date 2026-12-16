@@ -5,7 +5,7 @@ use crate::{
 use primitives::{
     ewds::{dto::EwdsRequestEnvelope, EwdsOperation},
     offchain_storage::{OffchainStorageClient, OffchainStorageTransport},
-    recovery::{Command, Credential, Entry, Packet, Update},
+    recovery::{EncryptedPacket, JournalRequest, JournalUpdate, ServiceKey},
 };
 use serde_json::json;
 
@@ -18,8 +18,8 @@ async fn authenticated_journal_is_private_and_stale_writes_cannot_replace_or_reo
         "RECOVERY_SERVICE_KEYS",
         json!({"matcher":a, "client":b}).to_string(),
     );
-    let matcher = Credential::new("matcher", &a).unwrap();
-    let other = Credential::new("client", &b).unwrap();
+    let matcher = ServiceKey::new("matcher", &a).unwrap();
+    let other = ServiceKey::new("client", &b).unwrap();
     let storage = OffchainStorageClient::new(
         OffchainStorageTransport::Http,
         &app.address,
@@ -27,7 +27,7 @@ async fn authenticated_journal_is_private_and_stale_writes_cannot_replace_or_reo
         "test",
     );
     let put = |expected, value: &str| {
-        Some(Update {
+        Some(JournalUpdate {
             expected,
             value: Some(value.into()),
         })
@@ -60,13 +60,13 @@ async fn authenticated_journal_is_private_and_stale_writes_cannot_replace_or_reo
         .value
         .is_none());
     let client = reqwest::Client::new();
-    let read = Command {
+    let read = JournalRequest {
         issued_at: chrono::Utc::now().timestamp(),
         scope: "tx".into(),
         update: None,
     };
-    let good = matcher.seal(&read, None).unwrap();
-    let mut impersonated = other.seal(&read, None).unwrap();
+    let good = matcher.encrypt_request(&read).unwrap();
+    let mut impersonated = other.encrypt_request(&read).unwrap();
     impersonated.service = "matcher".into();
     let url = format!("{}/recovery", app.address);
     assert_eq!(
@@ -80,13 +80,10 @@ async fn authenticated_journal_is_private_and_stale_writes_cannot_replace_or_reo
         401
     );
     let expired = matcher
-        .seal(
-            &Command {
-                issued_at: 0,
-                ..read
-            },
-            None,
-        )
+        .encrypt_request(&JournalRequest {
+            issued_at: 0,
+            ..read
+        })
         .unwrap();
     assert_eq!(
         client
@@ -114,14 +111,12 @@ async fn authenticated_journal_is_private_and_stale_writes_cannot_replace_or_reo
     .unwrap();
     let data = captured_data(&server).await;
     assert!(!data[0].to_string().contains("original"));
-    let response: Packet = serde_json::from_value(data[0].clone()).unwrap();
-    assert!(matcher.open::<Entry>(&response, None).is_err());
-    assert!(matcher
-        .open::<Entry>(&response, Some(&expired.nonce))
-        .is_err());
+    let response: EncryptedPacket = serde_json::from_value(data[0].clone()).unwrap();
+    assert!(matcher.decrypt_request(&response).is_err());
+    assert!(matcher.decrypt_response(&expired, &response).is_err());
     assert_eq!(
         matcher
-            .open::<Entry>(&response, Some(&good.nonce))
+            .decrypt_response(&good, &response)
             .unwrap()
             .value
             .as_deref(),
@@ -131,7 +126,7 @@ async fn authenticated_journal_is_private_and_stale_writes_cannot_replace_or_reo
         .recovery_sync(
             &matcher,
             "tx",
-            Some(Update {
+            Some(JournalUpdate {
                 expected: 1,
                 value: None,
             }),

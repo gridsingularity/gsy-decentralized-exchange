@@ -221,10 +221,10 @@ async fn restart_recovers_expiry_when_no_submitted_orders_remain() {
 async fn catching_up_is_not_an_empty_order_book_or_trade_set() {
     let app = init_app().await;
     let listener = handler(&app);
-    listener.set_projection_ready(false).await.unwrap();
+    listener.set_catching_up(true).await.unwrap();
     assert!(app.db_wrapper.orders().get_all_orders().await.is_err());
     assert!(app.db_wrapper.trades().get_all_trades().await.is_err());
-    listener.set_projection_ready(true).await.unwrap();
+    listener.set_catching_up(false).await.unwrap();
     assert!(app
         .db_wrapper
         .orders()

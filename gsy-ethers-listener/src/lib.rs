@@ -109,8 +109,8 @@ pub trait GsyEventHandler: Send + Sync + 'static {
         Ok(())
     }
 
-    /// False while disconnected or applying blocks up to the observed head.
-    async fn set_projection_ready(&self, _ready: bool) -> Result<()> {
+    /// True while disconnected or applying blocks up to the observed head.
+    async fn set_catching_up(&self, _catching_up: bool) -> Result<()> {
         Ok(())
     }
 
@@ -171,7 +171,7 @@ impl<H: GsyEventHandler> GsyEthersListener<H> {
         let mut next_block = None;
         loop {
             if let Err(error) = self.run_once(&mut next_block).await {
-                if let Err(e) = self.handler.set_projection_ready(false).await {
+                if let Err(e) = self.handler.set_catching_up(true).await {
                     error!("Could not mark chain projection unavailable: {e:#}");
                 }
                 error!(
@@ -185,7 +185,7 @@ impl<H: GsyEventHandler> GsyEthersListener<H> {
     }
 
     async fn run_once(&self, next_block: &mut Option<u64>) -> Result<()> {
-        self.handler.set_projection_ready(false).await?;
+        self.handler.set_catching_up(true).await?;
         info!("Connecting to EVM Node at {}", self.config.node_url);
 
         let provider = Provider::<Ws>::connect(&self.config.node_url).await?;
@@ -224,7 +224,7 @@ impl<H: GsyEventHandler> GsyEthersListener<H> {
         loop {
             let catching_up = number <= head;
             if catching_up {
-                self.handler.set_projection_ready(false).await?;
+                self.handler.set_catching_up(true).await?;
             }
             while number <= head {
                 // Retain the failed block across reconnects instead of skipping its events.
@@ -257,7 +257,7 @@ impl<H: GsyEventHandler> GsyEthersListener<H> {
                     continue;
                 }
             }
-            self.handler.set_projection_ready(true).await?;
+            self.handler.set_catching_up(false).await?;
             while head < number {
                 head = stream
                     .next()

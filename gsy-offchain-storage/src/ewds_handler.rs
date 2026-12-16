@@ -17,7 +17,7 @@ use primitives::ewds::{
     client_id_for_suffix, env_var, remember_id, EwdsClient, EwdsClientConfig, EwdsEventTopicConfig,
     EwdsEventType, EwdsOperation, EwdsTopicConfig,
 };
-use primitives::recovery::Packet;
+use primitives::recovery::EncryptedPacket;
 use primitives::utils::{normalize_uuid, opt_rfc3339_to_datetime, validate_offchain_actor_id};
 use serde::{Deserialize, Serialize};
 use serde_json::Value;
@@ -469,7 +469,7 @@ async fn orders_query(db: &DatabaseWrapper, payload: Value) -> QueryResult<EwdsO
     Ok(orders.into_iter().map(EwdsOrderDto::from).collect())
 }
 
-async fn recovery_sync(db: &DatabaseWrapper, payload: Value) -> QueryResult<Packet> {
+async fn recovery_sync(db: &DatabaseWrapper, payload: Value) -> QueryResult<EncryptedPacket> {
     use crate::recovery::Failure;
 
     let packet = serde_json::from_value(payload).map_err(invalid_request)?;

@@ -193,18 +193,18 @@ impl OffchainStorageEvmHandler {
 
 #[async_trait]
 impl GsyEventHandler for OffchainStorageEvmHandler {
-    async fn set_projection_ready(&self, ready: bool) -> Result<()> {
+    async fn set_catching_up(&self, catching_up: bool) -> Result<()> {
         let state = self
             .db
             .collection::<bson::Document>(crate::db::pending_events::LISTENER_STATE);
         let key = doc! {"_id": "catching_up"};
-        if ready {
-            state.delete_one(key).await?;
-        } else {
+        if catching_up {
             state
                 .update_one(key, doc! {"$setOnInsert": {"_id": "catching_up"}})
                 .upsert(true)
                 .await?;
+        } else {
+            state.delete_one(key).await?;
         }
         Ok(())
     }
