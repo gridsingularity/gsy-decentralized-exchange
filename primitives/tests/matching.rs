@@ -1,21 +1,20 @@
-use primitives::matching::{ClearingSchedule, CLEARINGS_PER_MARKET, FINAL_CLEARING_LEAD_SECONDS};
+use primitives::matching::{
+    matching_block_interval, ClearingSchedule, MATCHING_ENGINE_BLOCK_INTERVAL,
+    PAY_AS_CLEAR_CLEARINGS_PER_MARKET, PAY_AS_CLEAR_FINAL_CLEARING_LEAD_SECONDS,
+};
 use std::env;
 use std::sync::Mutex;
 
 // The environment is shared by all tests of this binary.
 static ENV_LOCK: Mutex<()> = Mutex::new(());
 
-const OLD_CLEARINGS_PER_MARKET: &str = "PAY_AS_CLEAR_CLEARINGS_PER_MARKET";
-const OLD_FINAL_CLEARING_LEAD_SECONDS: &str = "PAY_AS_CLEAR_FINAL_CLEARING_LEAD_SECONDS";
-
-/// Reads the schedule with only `variables` set.
-fn schedule_from_env(variables: &[(&str, &str)]) -> Result<ClearingSchedule, String> {
+/// Runs `read` with only `variables` set.
+fn with_env<T>(variables: &[(&str, &str)], read: impl FnOnce() -> T) -> T {
     let _guard = ENV_LOCK.lock().unwrap_or_else(|error| error.into_inner());
     let names = [
-        CLEARINGS_PER_MARKET,
-        FINAL_CLEARING_LEAD_SECONDS,
-        OLD_CLEARINGS_PER_MARKET,
-        OLD_FINAL_CLEARING_LEAD_SECONDS,
+        MATCHING_ENGINE_BLOCK_INTERVAL,
+        PAY_AS_CLEAR_CLEARINGS_PER_MARKET,
+        PAY_AS_CLEAR_FINAL_CLEARING_LEAD_SECONDS,
     ];
     for name in names {
         env::remove_var(name);
@@ -23,11 +22,34 @@ fn schedule_from_env(variables: &[(&str, &str)]) -> Result<ClearingSchedule, Str
     for (name, value) in variables {
         env::set_var(name, value);
     }
-    let schedule = ClearingSchedule::from_env();
+    let value = read();
     for name in names {
         env::remove_var(name);
     }
-    schedule
+    value
+}
+
+fn schedule_from_env(variables: &[(&str, &str)]) -> Result<ClearingSchedule, String> {
+    with_env(variables, ClearingSchedule::from_env)
+}
+
+#[test]
+fn pay_as_bid_markets_are_matched_every_4_blocks_unless_configured() {
+    for variables in [
+        vec![],
+        vec![(MATCHING_ENGINE_BLOCK_INTERVAL, "")],
+        vec![(MATCHING_ENGINE_BLOCK_INTERVAL, "0")],
+        vec![(MATCHING_ENGINE_BLOCK_INTERVAL, "four")],
+    ] {
+        assert_eq!(with_env(&variables, matching_block_interval), 4);
+    }
+    assert_eq!(
+        with_env(
+            &[(MATCHING_ENGINE_BLOCK_INTERVAL, "8")],
+            matching_block_interval
+        ),
+        8
+    );
 }
 
 #[test]
@@ -35,8 +57,8 @@ fn the_schedule_defaults_to_one_clearing_20_seconds_before_the_close() {
     for variables in [
         vec![],
         vec![
-            (CLEARINGS_PER_MARKET, ""),
-            (FINAL_CLEARING_LEAD_SECONDS, " "),
+            (PAY_AS_CLEAR_CLEARINGS_PER_MARKET, ""),
+            (PAY_AS_CLEAR_FINAL_CLEARING_LEAD_SECONDS, " "),
         ],
     ] {
         assert_eq!(
@@ -53,8 +75,8 @@ fn the_schedule_defaults_to_one_clearing_20_seconds_before_the_close() {
 fn the_schedule_is_read_from_its_variables() {
     assert_eq!(
         schedule_from_env(&[
-            (CLEARINGS_PER_MARKET, "3"),
-            (FINAL_CLEARING_LEAD_SECONDS, " 30 ")
+            (PAY_AS_CLEAR_CLEARINGS_PER_MARKET, "3"),
+            (PAY_AS_CLEAR_FINAL_CLEARING_LEAD_SECONDS, " 30 ")
         ]),
         Ok(ClearingSchedule {
             clearings_per_market: 3,
@@ -66,25 +88,14 @@ fn the_schedule_is_read_from_its_variables() {
 #[test]
 fn an_invalid_schedule_names_its_variable() {
     for (name, value) in [
-        (CLEARINGS_PER_MARKET, "0"),
-        (CLEARINGS_PER_MARKET, "three"),
-        (FINAL_CLEARING_LEAD_SECONDS, "0"),
-        (FINAL_CLEARING_LEAD_SECONDS, "-1"),
+        (PAY_AS_CLEAR_CLEARINGS_PER_MARKET, "0"),
+        (PAY_AS_CLEAR_CLEARINGS_PER_MARKET, "three"),
+        (PAY_AS_CLEAR_FINAL_CLEARING_LEAD_SECONDS, "0"),
+        (PAY_AS_CLEAR_FINAL_CLEARING_LEAD_SECONDS, "-1"),
     ] {
         let error = schedule_from_env(&[(name, value)]).unwrap_err();
         assert!(error.starts_with(&format!("Invalid {name}")), "{error}");
     }
-}
-
-#[test]
-fn the_former_pay_as_clear_names_are_ignored() {
-    assert_eq!(
-        schedule_from_env(&[
-            (OLD_CLEARINGS_PER_MARKET, "0"),
-            (OLD_FINAL_CLEARING_LEAD_SECONDS, "30"),
-        ]),
-        Ok(ClearingSchedule::default())
-    );
 }
 
 // A quarter-hour boundary.

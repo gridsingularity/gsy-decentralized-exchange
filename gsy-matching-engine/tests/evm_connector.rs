@@ -290,25 +290,22 @@ fn clearing_is_partial_when_energy_is_left_on_both_sides() {
 const OPENING: u64 = 1_700_000_100;
 
 fn market_windows(checked_until: u64) -> HashMap<String, TrackedMarket> {
-    // Market 1 (pay-as-clear) is open for 15 minutes, market 2 (pay-as-bid)
-    // for two hours. The algorithm does not change the clearing times.
-    [
-        (1, MatchingAlgorithm::PayAsClear, 900),
-        (2, MatchingAlgorithm::PayAsBid, 7200),
-    ]
-    .into_iter()
-    .map(|(market, matching_algorithm, duration)| {
-        (
-            id(market),
-            TrackedMarket {
-                matching_algorithm,
-                opening_time: OPENING,
-                closing_time: OPENING + duration,
-                checked_until,
-            },
-        )
-    })
-    .collect()
+    // Two pay-as-clear markets: market 1 is open for 15 minutes, market 2 for
+    // two hours.
+    [(1, 900), (2, 7200)]
+        .into_iter()
+        .map(|(market, duration)| {
+            (
+                id(market),
+                TrackedMarket {
+                    matching_algorithm: MatchingAlgorithm::PayAsClear,
+                    opening_time: OPENING,
+                    closing_time: OPENING + duration,
+                    checked_until,
+                },
+            )
+        })
+        .collect()
 }
 
 fn tracked_market(matching_algorithm: MatchingAlgorithm) -> TrackedMarket {
@@ -321,17 +318,28 @@ fn tracked_market(matching_algorithm: MatchingAlgorithm) -> TrackedMarket {
 }
 
 #[test]
-fn every_algorithm_but_amm_is_cleared_at_the_clearing_times() {
+fn pay_as_bid_is_due_on_new_blocks_pay_as_clear_at_its_clearing_times_and_amm_never() {
     let markets = HashMap::from([
         (id(1), tracked_market(MatchingAlgorithm::PayAsBid)),
         (id(2), tracked_market(MatchingAlgorithm::PayAsClear)),
         (id(3), tracked_market(MatchingAlgorithm::AMM)),
     ]);
+    let due = |now, block_interval_reached| {
+        markets_due_for_clearing(
+            &markets,
+            &ClearingSchedule::default(),
+            now,
+            block_interval_reached,
+        )
+    };
 
-    assert_eq!(
-        markets_due_for_clearing(&markets, &ClearingSchedule::default(), OPENING + 880),
-        HashSet::from([id(1), id(2)])
-    );
+    // The single clearing of the pay-as-clear market is at OPENING + 880.
+    assert!(due(OPENING + 100, false).is_empty());
+    assert_eq!(due(OPENING + 100, true), HashSet::from([id(1)]));
+    assert_eq!(due(OPENING + 880, false), HashSet::from([id(2)]));
+    assert_eq!(due(OPENING + 880, true), HashSet::from([id(1), id(2)]));
+    // Closed markets are never due.
+    assert!(due(OPENING + 900, true).is_empty());
 }
 
 #[test]
@@ -386,7 +394,7 @@ fn each_market_is_due_at_the_clearing_times_of_its_own_window() {
         final_clearing_lead_seconds: 20,
     };
     let due = |checked_until, now| {
-        markets_due_for_clearing(&market_windows(checked_until), &schedule, now)
+        markets_due_for_clearing(&market_windows(checked_until), &schedule, now, false)
     };
 
     assert!(due(OPENING, OPENING + 299).is_empty());
@@ -402,7 +410,7 @@ fn a_single_clearing_per_market_is_due_once_before_the_close() {
     let schedule = ClearingSchedule::default();
     let mut due_times = Vec::new();
     for now in OPENING + 1..OPENING + 7300 {
-        let due = markets_due_for_clearing(&market_windows(now - 1), &schedule, now);
+        let due = markets_due_for_clearing(&market_windows(now - 1), &schedule, now, false);
         due_times.extend(due.into_iter().map(|market_id| (market_id, now)));
     }
     due_times.sort();
@@ -419,8 +427,11 @@ fn a_closed_market_is_not_due() {
     let schedule = ClearingSchedule::default();
 
     assert_eq!(
-        markets_due_for_clearing(&market_windows(OPENING), &schedule, OPENING + 899),
+        markets_due_for_clearing(&market_windows(OPENING), &schedule, OPENING + 899, false),
         HashSet::from([id(1)])
     );
-    assert!(markets_due_for_clearing(&market_windows(OPENING), &schedule, OPENING + 900).is_empty());
+    assert!(
+        markets_due_for_clearing(&market_windows(OPENING), &schedule, OPENING + 900, false)
+            .is_empty()
+    );
 }

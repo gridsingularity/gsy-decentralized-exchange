@@ -129,7 +129,7 @@ compile everything again.
 One default run executes the features under `e2e-tests/features/pay_as_bid`,
 `e2e-tests/features/pay_as_clear` and `e2e-tests/features/matching_algorithms`.
 The matching engine takes the algorithm of each market from its market record,
-so markets of both algorithms are cleared side by side in the same stack. The
+so markets of both algorithms are matched side by side in the same stack. The
 features of a directory trade in markets of that directory's algorithm; the
 `matching_algorithms` features use pay-as-bid unless a scenario selects an
 algorithm with `the matching engine uses "<algorithm>"`.
@@ -216,11 +216,20 @@ docker run --rm -e PYTHONDONTWRITEBYTECODE=1 -v "$PWD":/work:ro -w /work python:
 
 ### Matching Interval
 
-The matching engine clears every market at times derived from its opening and
-closing time, whatever its algorithm, so the harness waits for the wall clock
+The matching engine matches each market on the trigger of its algorithm, and
+the harness triggers matching according to the algorithm of the scenario's
+markets.
+
+For pay-as-bid, the E2E harness triggers matching by fast-forwarding local
+Anvil to the next matching boundary with empty-block RPC calls. Override
+`MATCHING_ENGINE_BLOCK_INTERVAL` only when both the matching engine and the
+E2E runner use the same value, as they do through the Compose configuration.
+
+For pay-as-clear, the matching engine clears each market at times derived
+from its opening and closing time, so the harness waits for the wall clock
 instead of mining blocks. A scenario cannot wait for the single clearing at
 the end of a 60-minute market, so the E2E Compose file sets
-`CLEARINGS_PER_MARKET` to `120`: one clearing every 30 seconds.
+`PAY_AS_CLEAR_CLEARINGS_PER_MARKET` to `120`: one clearing every 30 seconds.
 The runner derives the same interval from that value and the spot market
 offsets, which the Compose file passes to it. Before it submits orders that
 must be cleared together and may not fit in the rest of the current interval

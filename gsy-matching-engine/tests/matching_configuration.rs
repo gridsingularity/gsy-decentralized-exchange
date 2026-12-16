@@ -43,8 +43,8 @@ fn startup_output_with(pricing: Option<&str>, variables: &[(&str, &str)]) -> (bo
     if let Some(pricing) = pricing {
         command.env("PAY_AS_CLEAR_PRICING", pricing);
     }
-    command.env_remove("CLEARINGS_PER_MARKET");
-    command.env_remove("FINAL_CLEARING_LEAD_SECONDS");
+    command.env_remove("PAY_AS_CLEAR_CLEARINGS_PER_MARKET");
+    command.env_remove("PAY_AS_CLEAR_FINAL_CLEARING_LEAD_SECONDS");
     command.envs(variables.iter().copied());
     let output = command.output().expect("matching engine should start");
     (
@@ -110,14 +110,14 @@ fn startup_defaults_to_one_clearing_per_market_20_seconds_before_the_close() {
     for variables in [
         vec![],
         vec![
-            ("CLEARINGS_PER_MARKET", ""),
-            ("FINAL_CLEARING_LEAD_SECONDS", ""),
+            ("PAY_AS_CLEAR_CLEARINGS_PER_MARKET", ""),
+            ("PAY_AS_CLEAR_FINAL_CLEARING_LEAD_SECONDS", ""),
         ],
     ] {
         let (_, output) = startup_output_with(None, &variables);
         assert!(
             output.contains(
-                "Clearing each market 1 time(s) while it is open; the last clearing takes place 20 s before the closing time"
+                "Clearing each pay-as-clear market 1 time(s) while it is open; the last clearing takes place 20 s before the closing time"
             ),
             "{output}"
         );
@@ -130,13 +130,13 @@ fn startup_selects_the_clearing_schedule() {
     let (_, output) = startup_output_with(
         None,
         &[
-            ("CLEARINGS_PER_MARKET", "3"),
-            ("FINAL_CLEARING_LEAD_SECONDS", "30"),
+            ("PAY_AS_CLEAR_CLEARINGS_PER_MARKET", "3"),
+            ("PAY_AS_CLEAR_FINAL_CLEARING_LEAD_SECONDS", "30"),
         ],
     );
     assert!(
         output.contains(
-            "Clearing each market 3 time(s) while it is open; the last clearing takes place 30 s before the closing time"
+            "Clearing each pay-as-clear market 3 time(s) while it is open; the last clearing takes place 30 s before the closing time"
         ),
         "{output}"
     );
@@ -145,33 +145,14 @@ fn startup_selects_the_clearing_schedule() {
 #[test]
 fn invalid_clearing_schedule_fails_before_connecting() {
     for (name, value) in [
-        ("CLEARINGS_PER_MARKET", "0"),
-        ("CLEARINGS_PER_MARKET", "three"),
-        ("FINAL_CLEARING_LEAD_SECONDS", "0"),
-        ("FINAL_CLEARING_LEAD_SECONDS", "-1"),
+        ("PAY_AS_CLEAR_CLEARINGS_PER_MARKET", "0"),
+        ("PAY_AS_CLEAR_CLEARINGS_PER_MARKET", "three"),
+        ("PAY_AS_CLEAR_FINAL_CLEARING_LEAD_SECONDS", "0"),
+        ("PAY_AS_CLEAR_FINAL_CLEARING_LEAD_SECONDS", "-1"),
     ] {
         let (success, output) = startup_output_with(None, &[(name, value)]);
         assert!(!success);
         assert!(output.contains(&format!("Invalid {name}")), "{output}");
         assert!(!output.contains("Connecting to EVM node"), "{output}");
     }
-}
-
-#[test]
-fn the_former_pay_as_clear_schedule_names_are_ignored() {
-    let (_, output) = startup_output_with(
-        None,
-        &[
-            ("PAY_AS_CLEAR_CLEARINGS_PER_MARKET", "0"),
-            ("PAY_AS_CLEAR_FINAL_CLEARING_LEAD_SECONDS", "30"),
-        ],
-    );
-    assert!(!output.contains("Invalid"), "{output}");
-    assert!(
-        output.contains(
-            "Clearing each market 1 time(s) while it is open; the last clearing takes place 20 s before the closing time"
-        ),
-        "{output}"
-    );
-    assert!(output.contains("Connecting to EVM node"), "{output}");
 }

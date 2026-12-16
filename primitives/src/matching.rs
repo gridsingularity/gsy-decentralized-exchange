@@ -1,22 +1,38 @@
-//! When the matching engine runs.
+//! When the matching engine runs. The matching algorithm of a market decides
+//! when it is matched.
 //!
-//! The matching engine clears each market a fixed number of times, spread
-//! evenly over the time the market is open, whatever the market's matching
-//! algorithm. The last clearing takes place a lead time before the closing
-//! time, so that its matches are recorded while the market still accepts
-//! them.
+//! The pay-as-bid markets are matched every `MATCHING_ENGINE_BLOCK_INTERVAL`
+//! blocks.
+//!
+//! Each pay-as-clear market is cleared a fixed number of times, spread evenly
+//! over the time the market is open. The last clearing takes place a lead time
+//! before the closing time, so that its matches are recorded while the market
+//! still accepts them.
 
 use std::env;
 use std::num::NonZeroU64;
 use std::time::{SystemTime, UNIX_EPOCH};
 
-pub const CLEARINGS_PER_MARKET: &str = "CLEARINGS_PER_MARKET";
-pub const FINAL_CLEARING_LEAD_SECONDS: &str = "FINAL_CLEARING_LEAD_SECONDS";
+pub const MATCHING_ENGINE_BLOCK_INTERVAL: &str = "MATCHING_ENGINE_BLOCK_INTERVAL";
+pub const PAY_AS_CLEAR_CLEARINGS_PER_MARKET: &str = "PAY_AS_CLEAR_CLEARINGS_PER_MARKET";
+pub const PAY_AS_CLEAR_FINAL_CLEARING_LEAD_SECONDS: &str =
+    "PAY_AS_CLEAR_FINAL_CLEARING_LEAD_SECONDS";
 
+const DEFAULT_MATCHING_BLOCK_INTERVAL: u64 = 4;
 const DEFAULT_CLEARINGS_PER_MARKET: u64 = 1;
 const DEFAULT_FINAL_CLEARING_LEAD_SECONDS: u64 = 20;
 
-/// When the markets are cleared.
+/// The number of blocks between two matching runs of the pay-as-bid markets.
+/// An unset, invalid or zero value takes the default of 4.
+pub fn matching_block_interval() -> u64 {
+    env::var(MATCHING_ENGINE_BLOCK_INTERVAL)
+        .ok()
+        .and_then(|value| value.parse::<u64>().ok())
+        .filter(|value| *value > 0)
+        .unwrap_or(DEFAULT_MATCHING_BLOCK_INTERVAL)
+}
+
+/// When the pay-as-clear markets are cleared.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub struct ClearingSchedule {
     /// How many times each market is cleared while it is open.
@@ -40,12 +56,12 @@ impl ClearingSchedule {
     pub fn from_env() -> Result<Self, String> {
         Ok(Self {
             clearings_per_market: read_positive(
-                CLEARINGS_PER_MARKET,
+                PAY_AS_CLEAR_CLEARINGS_PER_MARKET,
                 DEFAULT_CLEARINGS_PER_MARKET,
             )?,
             // The market is already closed at closing_time itself.
             final_clearing_lead_seconds: read_positive(
-                FINAL_CLEARING_LEAD_SECONDS,
+                PAY_AS_CLEAR_FINAL_CLEARING_LEAD_SECONDS,
                 DEFAULT_FINAL_CLEARING_LEAD_SECONDS,
             )?,
         })

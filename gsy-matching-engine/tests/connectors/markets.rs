@@ -154,7 +154,7 @@ async fn a_failed_lookup_does_not_skip_the_final_clearing() {
     .await;
     assert!(markets.is_empty());
 
-    market_record(1, MatchingAlgorithm::PayAsBid)
+    market_record(1, MatchingAlgorithm::PayAsClear)
         .mount(&server)
         .await;
     discover_markets(
@@ -168,10 +168,15 @@ async fn a_failed_lookup_does_not_skip_the_final_clearing() {
     assert!(pending.is_empty());
     assert_eq!(
         markets[&market_id(1)].matching_algorithm,
-        MatchingAlgorithm::PayAsBid
+        MatchingAlgorithm::PayAsClear
     );
     assert_eq!(
-        markets_due_for_clearing(&markets, &ClearingSchedule::default(), final_round + 10),
+        markets_due_for_clearing(
+            &markets,
+            &ClearingSchedule::default(),
+            final_round + 10,
+            false
+        ),
         HashSet::from([market_id(1)])
     );
 }

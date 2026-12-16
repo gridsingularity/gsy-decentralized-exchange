@@ -68,7 +68,7 @@ async fn main() -> anyhow::Result<()> {
                 info!("Matching each market with the matching algorithm of its market record");
                 info!("Using pay-as-clear pricing: {}", pay_as_clear_pricing);
                 info!(
-                    "Clearing each market {} time(s) while it is open; the last clearing takes place {} s before the closing time",
+                    "Clearing each pay-as-clear market {} time(s) while it is open; the last clearing takes place {} s before the closing time",
                     clearing_schedule.clearings_per_market,
                     clearing_schedule.final_clearing_lead_seconds
                 );
