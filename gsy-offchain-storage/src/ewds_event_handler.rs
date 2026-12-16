@@ -33,7 +33,8 @@ const SUBSCRIBED_EVENT_TYPES: [EwdsEventType; 4] = [
 const DB_WRITE_ATTEMPTS: u32 = 3;
 const DB_RETRY_DELAY_MS: u64 = 500;
 
-/// Publishes domain events of the off-chain storage on the EWDS events channel.
+/// Publishes domain events of the off-chain storage on every EWDS publish channel that carries
+/// their topic.
 ///
 /// Every event is sent in its own background task, so callers such as the EVM listener are not
 /// stalled by gateway retries. The returned handle only needs to be awaited when the caller has
@@ -44,10 +45,8 @@ pub struct EwdsEventPublisher {
 }
 
 impl EwdsEventPublisher {
-    pub fn new(config: EwdsHandlerConfig) -> Self {
-        Self {
-            client: config.ewds_client(),
-        }
+    pub fn new(client: EwdsClient) -> Self {
+        Self { client }
     }
 
     pub fn publish_order_status_event(&self, orders: Vec<DbOrderSchema>) -> JoinHandle<()> {

@@ -288,7 +288,7 @@ fn dispatch_reports_what_happened_to_a_message() {
 fn messages_without_a_topic_are_routed_by_their_event_type() {
     let mut poller = EwdsChannelPoller::new(config("http://unused"))
         .with_fallback_router(route_event_by_type(EwdsEventTopicConfig::default()));
-    let mut facilities = poller.route("facility");
+    let mut facilities = poller.route("facilityEvent");
     let event = EwdsEventEnvelope {
         event_id: "event-1".to_string(),
         event_type: EwdsEventType::Facility,
@@ -300,7 +300,10 @@ fn messages_without_a_topic_are_routed_by_their_event_type() {
         serde_json::to_string(&event).unwrap(),
     ));
 
-    assert_eq!(dispatched, EwdsDispatch::Routed("facility".to_string()));
+    assert_eq!(
+        dispatched,
+        EwdsDispatch::Routed("facilityEvent".to_string())
+    );
     assert!(facilities.try_recv().is_ok());
     assert_eq!(
         poller.dispatch(message_without_topic("not json".to_string())),

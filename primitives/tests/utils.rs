@@ -95,7 +95,9 @@ fn entity_ids_normalize_uuid_case_only() {
 #[test]
 fn entity_parser_rejects_non_v4_and_alternate_notations() {
     for id in [
-        "", "MARKET-1", "0x1234",
+        "",
+        "MARKET-1",
+        "0x1234",
         "0x3f2504e04f8941d39a0c0305e82c3301",
         "3f2504e04f8941d39a0c0305e82c3301",
         "0X3f2504e04f8941d39a0c0305e82c3301",
@@ -115,12 +117,23 @@ fn entity_parser_rejects_non_v4_and_alternate_notations() {
 
 #[test]
 fn actor_hash_parser_accepts_only_prefixed_bytes16_hex() {
-    assert_eq!(hex_to_bytes16("0xABABABABABABABABABABABABABABABAB"), Some([0xab; 16]));
+    assert_eq!(
+        hex_to_bytes16("0xABABABABABABABABABABABABABABABAB"),
+        Some([0xab; 16])
+    );
     // Zero remains available for optional contract sentinels.
-    assert_eq!(hex_to_bytes16("0x00000000000000000000000000000000"), Some([0; 16]));
-    for id in ["abababababababababababababababab", "0Xabababababababababababababababab",
-        "abababab-abab-4bab-8bab-abababababab", "0x1234",
-        " 0xabababababababababababababababab", "0xabababababababababababababababab\n"] {
+    assert_eq!(
+        hex_to_bytes16("0x00000000000000000000000000000000"),
+        Some([0; 16])
+    );
+    for id in [
+        "abababababababababababababababab",
+        "0Xabababababababababababababababab",
+        "abababab-abab-4bab-8bab-abababababab",
+        "0x1234",
+        " 0xabababababababababababababababab",
+        "0xabababababababababababababababab\n",
+    ] {
         assert_eq!(hex_to_bytes16(id), None, "{id:?}");
     }
 }
@@ -155,12 +168,25 @@ fn canonical_outputs_round_trip_in_their_identifier_domains() {
     let bytes = *uuid::Uuid::new_v4().as_bytes();
     let entity = bytes16_to_uuid_string(bytes);
     assert_eq!(uuid_v4_to_bytes16(&entity).unwrap(), bytes);
-    assert_eq!(normalize_uuid(&normalize_uuid(&entity).unwrap()).unwrap(), entity);
+    assert_eq!(
+        normalize_uuid(&normalize_uuid(&entity).unwrap()).unwrap(),
+        entity
+    );
     let actor_hash = derive_onchain_id("facility-a");
-    assert_eq!(bytes16_to_hex(hex_to_bytes16(&actor_hash).unwrap()), actor_hash);
+    assert_eq!(
+        bytes16_to_hex(hex_to_bytes16(&actor_hash).unwrap()),
+        actor_hash
+    );
     assert!(uuid_v4_to_bytes16(&actor_hash).is_err());
-    for actor in ["Facility-A", "ABABABAB-ABAB-4BAB-8BAB-ABABABABABAB", &actor_hash] {
-        assert_eq!(validate_offchain_actor_id(&validate_offchain_actor_id(actor).unwrap()).unwrap(), actor);
+    for actor in [
+        "Facility-A",
+        "ABABABAB-ABAB-4BAB-8BAB-ABABABABABAB",
+        &actor_hash,
+    ] {
+        assert_eq!(
+            validate_offchain_actor_id(&validate_offchain_actor_id(actor).unwrap()).unwrap(),
+            actor
+        );
     }
 }
 

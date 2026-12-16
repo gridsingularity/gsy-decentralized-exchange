@@ -34,7 +34,6 @@ pub struct EwdsHandlerConfig {
     pub gateway_url: String,
     pub request_fqcn: String,
     pub response_fqcn: String,
-    pub event_publish_fqcn: String,
     pub event_subscribe_fqcn: String,
     pub event_topics: EwdsEventTopicConfig,
     pub topic_owner: String,
@@ -83,8 +82,6 @@ impl EwdsHandlerConfig {
         let response_fqcn = env_var("EWDS_RESPONSE_PUBLISH_FQCN")
             .or_else(|| env_var("EWDS_RESPONSE_FQCN"))
             .unwrap_or_else(|| "gsy.intelligent.responses.pub".to_string());
-        let event_publish_fqcn = env_var("EWDS_EVENT_PUBLISH_FQCN")
-            .unwrap_or_else(|| "gsy.intelligent.events.pub".to_string());
         let event_subscribe_fqcn = env_var("EWDS_EVENT_SUBSCRIBE_FQCN")
             .unwrap_or_else(|| "gsy.intelligent.events.sub".to_string());
 
@@ -94,7 +91,6 @@ impl EwdsHandlerConfig {
                 .unwrap_or_else(|_| "http://ewds-gateway-api:3333".to_string()),
             request_fqcn,
             response_fqcn,
-            event_publish_fqcn,
             event_subscribe_fqcn,
             event_topics: EwdsEventTopicConfig::from_env(),
             topic_owner: std::env::var("EWDS_TOPIC_OWNER")
@@ -131,7 +127,6 @@ impl EwdsHandlerConfig {
             consumer_client_id: self.request_client_id.clone(),
             timeout_ms: self.response_send_timeout_ms,
             event_poll_interval_ms: self.event_poll_interval_ms,
-            event_publish_fqcn: self.event_publish_fqcn.clone(),
             event_subscribe_fqcn: self.event_subscribe_fqcn.clone(),
             event_batch_size: self.request_batch_size,
             event_topics: self.event_topics.clone(),

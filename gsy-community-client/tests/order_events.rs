@@ -9,6 +9,7 @@ use gsy_community_client::order_events::{
 use primitives::db_api_schema::orders::DbOrderSchema;
 use primitives::ewds::dto::EwdsEventEnvelope;
 use primitives::ewds::dto::{EwdsOrderDto, EwdsSendMessageDto, FacilityMarketValidationRequest};
+use primitives::ewds::layout::EwdsChannelLayout;
 use primitives::ewds::{
     is_invalid_event, EwdsClient, EwdsClientConfig, EwdsEventTopicConfig, EwdsEventType,
     EwdsTopicConfig,
@@ -228,16 +229,29 @@ async fn handler_with_transport(
             poll_interval_ms: 10,
             empty_response_grace_ms: 0,
             topics: EwdsTopicConfig::default(),
-            event_publish_fqcn: "gsy.events.pub".to_string(),
             event_subscribe_fqcn: "gsy.events.sub".to_string(),
             event_batch_size: 50,
             event_poll_interval_ms: 10,
             event_handle_attempts: 3,
             event_retry_delay_ms: 10,
             event_topics: EwdsEventTopicConfig::default(),
-        }),
+        })
+        .with_layout(rejection_channels()),
     )
     .unwrap()
+}
+
+/// The channel rejections go to: FOS's, as the only one that carries order status notifications.
+fn rejection_channels() -> EwdsChannelLayout {
+    let channels = json!([{
+        "fqcn": "fos.pub",
+        "type": "pub",
+        "conditions": {
+            "dids": ["did:ethr:ewc:0x1111111111111111111111111111111111111111"],
+            "topics": [{"topicName": "orderEvent", "owner": "test.owner"}],
+        },
+    }]);
+    EwdsChannelLayout::new(serde_json::from_value(channels).unwrap(), "test.owner")
 }
 
 async fn rejection_events(server: &MockServer) -> Vec<EwdsEventEnvelope<Vec<EwdsOrderDto>>> {
@@ -262,12 +276,12 @@ async fn rejection_events(server: &MockServer) -> Vec<EwdsEventEnvelope<Vec<Ewds
             if payload.get("operation").is_some() {
                 return None;
             }
-            assert_eq!(sent.fqcn, "gsy.events.pub");
-            assert_eq!(sent.topic_name, "order");
+            assert_eq!(sent.fqcn, "fos.pub");
+            assert_eq!(sent.topic_name, "orderEvent");
             let event: EwdsEventEnvelope<Vec<EwdsOrderDto>> =
                 serde_json::from_str(&sent.payload).unwrap();
             assert_eq!(event.event_type, EwdsEventType::OrderStatus);
-            assert_eq!(event.event_id, sent.transaction_id);
+            assert_eq!(sent.transaction_id, format!("{}-fos.pub", event.event_id));
             Some(event)
         })
         .collect()
@@ -1418,7 +1432,8 @@ async fn subscriber_places_submissions_but_not_status_notifications_from_the_eve
     let id_service = mock_id_service().await;
     let gateway = MockServer::start().await;
     // A Submitted notification looks like a valid submission except for its event type.
-    // Place it first so an incorrect dispatch would submit the offer before the real bid.
+    // Notifications have their own topic; this one was sent on the submission topic by
+    // mistake. Place it first so an incorrect dispatch would submit the offer before the bid.
     let notification = EwdsEventEnvelope {
         event_type: EwdsEventType::OrderStatus,
         ..event("status-1", vec![offer()])
@@ -1430,11 +1445,11 @@ async fn subscriber_places_submissions_but_not_status_notifications_from_the_eve
         .and(query_param("clientId", "gsycommunityclientevents"))
         .respond_with(ResponseTemplate::new(200).set_body_json(json!([
             {
-                "topicName": "order",
+                "topicName": "newOrdersEvent",
                 "payload": serde_json::to_string(&notification).unwrap(),
             },
             {
-                "topicName": "order",
+                "topicName": "newOrdersEvent",
                 "payload": serde_json::to_string(&event("event-1", vec![bid()])).unwrap(),
             },
         ])))

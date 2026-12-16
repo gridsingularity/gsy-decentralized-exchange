@@ -37,7 +37,6 @@ pub(crate) fn test_config(gateway_url: String) -> EwdsHandlerConfig {
         gateway_url,
         request_fqcn: "gsy.requests.sub".to_string(),
         response_fqcn: "gsy.responses.pub".to_string(),
-        event_publish_fqcn: "gsy.events.pub".to_string(),
         event_subscribe_fqcn: "gsy.events.sub".to_string(),
         event_topics: EwdsEventTopicConfig::default(),
         topic_owner: "test.owner".to_string(),

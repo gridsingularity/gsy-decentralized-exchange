@@ -37,7 +37,7 @@ async fn main() -> Result<(), anyhow::Error> {
     };
 
     let event_publisher = if ewds_config.enabled {
-        Some(EwdsEventPublisher::new(ewds_config.clone()))
+        Some(EwdsEventPublisher::new(ewds_config.ewds_client()))
     } else {
         None
     };

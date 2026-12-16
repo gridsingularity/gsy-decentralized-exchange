@@ -1,5 +1,6 @@
 pub mod channel;
 pub mod dto;
+pub mod layout;
 
 use anyhow::{anyhow, bail, Context, Result};
 use channel::{route_event_by_type, EwdsChannelPoller, EwdsChannelPollerConfig};
@@ -8,19 +9,21 @@ use dto::{
     EwdsRequestEnvelope, EwdsSendMessageDto, EwdsSendMessageResponse,
 };
 use futures::future::{join, join_all};
+use layout::EwdsChannelLayout;
 use serde::{de::DeserializeOwned, Deserialize, Serialize};
 use serde_json::Value;
 use std::collections::{HashSet, VecDeque};
 use std::future::Future;
+use std::sync::Arc;
 use std::{env, fmt, time::Instant};
 use tokio::sync::mpsc::UnboundedReceiver;
+use tokio::sync::OnceCell;
 use tokio::time::{sleep, timeout, Duration};
-use tracing::{error, info, warn};
+use tracing::{debug, error, info, warn};
 
 const DEFAULT_GATEWAY_URL: &str = "http://ewds-gateway-api:3333";
 const DEFAULT_REQUEST_FQCN: &str = "gsy.intelligent.requests.pub";
 const DEFAULT_RESPONSE_FQCN: &str = "gsy.intelligent.responses.sub";
-const DEFAULT_EVENT_PUBLISH_FQCN: &str = "gsy.intelligent.events.pub";
 const DEFAULT_EVENT_SUBSCRIBE_FQCN: &str = "gsy.intelligent.events.sub";
 const DEFAULT_EVENT_BATCH_SIZE: u32 = 100;
 const DEFAULT_EVENT_POLL_INTERVAL_MS: u64 = 1_000;
@@ -356,20 +359,25 @@ pub struct EwdsEventTopicConfig {
     facility_event: String,
     site_event: String,
     community_event: String,
+    /// The topic of the new orders FOS submits, which the community client places.
+    new_orders_event: String,
+    /// The topic of order status notifications: the off-chain storage's, once an order from the
+    /// chain is in the DB, and the community client's rejections.
     order_event: String,
 }
 
 impl Default for EwdsEventTopicConfig {
     fn default() -> Self {
         Self {
-            trade_event: "trade".to_string(),
-            clearing_result_event: "clearingResult".to_string(),
-            market_event: "market".to_string(),
+            trade_event: "tradeEvent".to_string(),
+            clearing_result_event: "clearingResultEvent".to_string(),
+            market_event: "marketEvent".to_string(),
             measurements_event: "measurements".to_string(),
-            facility_event: "facility".to_string(),
-            site_event: "site".to_string(),
-            community_event: "community".to_string(),
-            order_event: "order".to_string(),
+            facility_event: "facilityEvent".to_string(),
+            site_event: "siteEvent".to_string(),
+            community_event: "communityEvent".to_string(),
+            new_orders_event: "newOrdersEvent".to_string(),
+            order_event: "orderEvent".to_string(),
         }
     }
 }
@@ -397,7 +405,11 @@ impl EwdsEventTopicConfig {
                 "EWDS_COMMUNITY_EVENT_TOPIC",
                 defaults.community_event.as_str(),
             ),
-            order_event: env_or("EWDS_ORDER_EVENT_TOPIC", defaults.order_event.as_str()),
+            new_orders_event: env_or("EWDS_ORDER_EVENT_TOPIC", defaults.new_orders_event.as_str()),
+            order_event: env_or(
+                "EWDS_ORDER_STATUS_EVENT_TOPIC",
+                defaults.order_event.as_str(),
+            ),
         }
     }
 
@@ -410,7 +422,8 @@ impl EwdsEventTopicConfig {
             EwdsEventType::Facility => &self.facility_event,
             EwdsEventType::Site => &self.site_event,
             EwdsEventType::Community => &self.community_event,
-            EwdsEventType::Order | EwdsEventType::OrderStatus => &self.order_event,
+            EwdsEventType::Order => &self.new_orders_event,
+            EwdsEventType::OrderStatus => &self.order_event,
         }
     }
 }
@@ -427,7 +440,6 @@ pub struct EwdsClientConfig {
     pub poll_interval_ms: u64,
     pub empty_response_grace_ms: u64,
     pub topics: EwdsTopicConfig,
-    pub event_publish_fqcn: String,
     pub event_subscribe_fqcn: String,
     /// How many events one poll of an event topic fetches at most.
     pub event_batch_size: u32,
@@ -470,7 +482,6 @@ impl EwdsClientConfig {
                 DEFAULT_EMPTY_RESPONSE_GRACE_MS,
             ),
             topics: EwdsTopicConfig::from_env(),
-            event_publish_fqcn: env_or("EWDS_EVENT_PUBLISH_FQCN", DEFAULT_EVENT_PUBLISH_FQCN),
             event_subscribe_fqcn: env_or("EWDS_EVENT_SUBSCRIBE_FQCN", DEFAULT_EVENT_SUBSCRIBE_FQCN),
             event_batch_size: env_var("EWDS_EVENT_BATCH_SIZE")
                 .and_then(|value| value.parse::<u32>().ok())
@@ -495,6 +506,8 @@ impl EwdsClientConfig {
 pub struct EwdsClient {
     client: reqwest::Client,
     config: EwdsClientConfig,
+    /// The gateway's channels, read on first use and shared by the clones of the client.
+    layout: Arc<OnceCell<EwdsChannelLayout>>,
 }
 
 /// An inbound event waiting to be handled, or to be retried after its handler failed.
@@ -516,7 +529,23 @@ impl EwdsClient {
         Self {
             client: reqwest::Client::new(),
             config,
+            layout: Arc::default(),
         }
+    }
+
+    /// The client with `layout` in place of the one it would read from the gateway.
+    pub fn with_layout(mut self, layout: EwdsChannelLayout) -> Self {
+        self.layout = Arc::new(OnceCell::new_with(Some(layout)));
+        self
+    }
+
+    /// The gateway's channels. The first call reads them, retrying until the gateway answers.
+    pub async fn layout(&self) -> &EwdsChannelLayout {
+        self.layout
+            .get_or_init(|| {
+                EwdsChannelLayout::fetch(&self.config.gateway_base, &self.config.topic_owner)
+            })
+            .await
     }
 
     pub fn from_env(
@@ -564,14 +593,53 @@ impl EwdsClient {
         .await
     }
 
+    /// Publishes `event` on every publish channel that carries the topic of its type, all at
+    /// once: each channel retries on its own, so one partner's trouble does not hold up the
+    /// others. If any channel fails, the error names it. A topic that no channel carries is not
+    /// sent.
+    ///
+    /// The broker rejects a transaction ID it has seen on the topic before, even on another
+    /// channel, so each channel gets its own: the event ID, a dash and the channel name.
     pub async fn publish_event<T: Serialize>(&self, event: &EwdsEventEnvelope<T>) -> Result<()> {
-        self.publish(
-            self.config.event_publish_fqcn.as_str(),
-            self.config.event_topics.for_event_type(event.event_type),
-            event.event_id.as_str(),
-            serde_json::to_string(event)?,
+        let topic = self.config.event_topics.for_event_type(event.event_type);
+        let layout = timeout(Duration::from_millis(self.config.timeout_ms), self.layout())
+            .await
+            .map_err(|_| {
+                anyhow!(
+                    "EWDS timeout reading the channels to send event {} ({})",
+                    event.event_id,
+                    event.event_type
+                )
+            })?;
+        let fqcns = layout.publish_channels_carrying(topic);
+        if fqcns.is_empty() {
+            debug!(
+                "No EWDS channel carries {}, so event {} ({}) is not sent",
+                topic, event.event_id, event.event_type
+            );
+            return Ok(());
+        }
+
+        let payload = serde_json::to_string(event)?;
+        let sends = fqcns.iter().map(|fqcn| {
+            let transaction_id = format!("{}-{}", event.event_id, fqcn);
+            let payload = payload.clone();
+            async move { self.publish(fqcn, topic, &transaction_id, payload).await }
+        });
+        let failures = fqcns
+            .iter()
+            .zip(join_all(sends).await)
+            .filter_map(|(fqcn, result)| result.err().map(|error| format!("{}: {:#}", fqcn, error)))
+            .collect::<Vec<_>>();
+        if failures.is_empty() {
+            return Ok(());
+        }
+        bail!(
+            "Event {} ({}) was not sent on {}",
+            event.event_id,
+            event.event_type,
+            failures.join("; ")
         )
-        .await
     }
 
     /// Polls the events channel once for all of `event_types` and passes every new event to

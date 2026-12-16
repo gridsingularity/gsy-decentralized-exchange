@@ -30,6 +30,8 @@ mongodb-data
 # Local EWDS gateway secrets.
 .env.ewds.local
 secrets/
+# Partner DIDs for scripts/ewds_channels.py, from the shared EWDS workbook.
+scripts/ewds_dids.json
 
 # Generated contract deployment addresses and machine-readable gas reports.
 contracts-output/*

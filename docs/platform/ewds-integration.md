@@ -112,7 +112,7 @@ Each service:
 | `gsy.intelligent.requests.sub` | Subscribe | `ordersQuery`, `tradesQuery`, `measurementsQuery`, `clearingResultsQuery`, `marketsQuery`, `idsQuery`, `communitiesQuery` | `EWDS_REQUEST_SUBSCRIBE_FQCN` |
 | `gsy.intelligent.responses.pub` | Publish | `ordersQueryResponse`, `tradesQueryResponse`, `measurementsQueryResponse`, `clearingResultsQueryResponse`, `marketsQueryResponse`, `idsQueryResponse`, `communitiesQueryResponse` | `EWDS_RESPONSE_PUBLISH_FQCN` |
 | `gsy.intelligent.responses.sub` | Subscribe | `ordersQueryResponse`, `tradesQueryResponse`, `measurementsQueryResponse`, `clearingResultsQueryResponse`, `marketsQueryResponse`, `idsQueryResponse`, `communitiesQueryResponse` | `EWDS_RESPONSE_SUBSCRIBE_FQCN` |
-| `gsy.intelligent.events.pub` | Publish | `trade`, `clearingResult`, `market`, `measurements`, `facility`, `site`, `community`, `order` | `EWDS_EVENT_PUBLISH_FQCN` |
+| `gsy.intelligent.events.pub` | Publish | `trade`, `clearingResult`, `market`, `measurements`, `facility`, `site`, `community`, `order` | none: events go to every publish channel that carries their topic |
 | `gsy.intelligent.events.sub` | Subscribe | `trade`, `clearingResult`, `market`, `measurements`, `facility`, `site`, `community`, `order` | `EWDS_EVENT_SUBSCRIBE_FQCN` |
 
 Facility validation additionally requires `facilitiesValidate` on both request
@@ -146,7 +146,7 @@ EWDS uses `OFFCHAIN_STORAGE_TRANSPORT=ewds` and the responder's existing
 
 The events channels carry fire-and-forget domain events rather than
 request/reply traffic. When `EWDS_ENABLE_HANDLER` is on, the off-chain storage
-publishes a `trade.event` on `trade` after indexing `TradeMatched`,
+publishes a `trade.event` on `tradeEvent` after indexing `TradeMatched`,
 `PenaltyRecorded` or a penalty-free `DeliveryVerified`. `TradeMatched` creates
 a `Matched` trade once included in a block indexed by the listener, without
 waiting for confirmation depth. No pre-inclusion trade records or notifications are generated. `Settled` is
@@ -157,8 +157,8 @@ A Penalized trade remains Penalized after verification, with no second trade
 notification; the consumed orders still receive their status notification.
 A penalty-free trade becomes Executed.
 It also publishes a `clearingResult.event` on
-`clearingResult` every time it persists a clearing result from an EVM
-`MarketClearing` event, and a `market.event` on `market` every time it persists
+`clearingResultEvent` every time it persists a clearing result from an EVM
+`MarketClearing` event, and a `market.event` on `marketEvent` every time it persists
 a market from an EVM `NewMarketCreated` event. The payload is
 an event envelope (`eventId`, `eventType`, `occurredAt`, `data`) whose `data` is
 a list of trades, clearing results or markets in their `EwdsTradeDto`,
@@ -171,7 +171,12 @@ IDs; `marketId` is the same 16 bytes as the
 UUIDv4 market ID in `trade.event` and orders. The market
 carries its opening and closing times, so consumers derive whether it is open
 from them. The off-chain storage currently sends one item per EVM event. Every
-event gets a random UUID as `eventId`, which is also its DDHub `transactionId`.
+event gets a random UUID as `eventId`. An event goes to every publish channel
+that carries its topic, all at once, and is not sent if none does. A channel
+that fails doesn't hold up the others. On each channel the DDHub
+`transactionId` is the `eventId`, a dash and the channel name
+(`<eventId>-fos.pub`): the broker rejects a transaction ID it has already seen
+on the topic, even on another channel. Consumers deduplicate by `eventId`.
 `occurredAt` is an RFC 3339 timestamp: the time of the newest item, for a
 market its on-chain `createdAt`. For trades it uses the status-change block
 timestamp, falling back to creation time for legacy records without a status timestamp.
@@ -264,9 +269,9 @@ REST API uses. New orders go to the community client instead; see
 | Topic | `eventType` | `data` | Stored with |
 |---|---|---|---|
 | `measurements` | `measurements.event` | array of 1..N measurements (`EwdsMeasurementDto`) | measurement points and timeseries, upserted by point and timestamp |
-| `facility` | `facility.event` | array of 1..N facilities (`EwdsFacilityDto`) | a new version per changed `facility_id`, see [Versions and Deletion](#versions-and-deletion) |
-| `site` | `site.event` | array of 1..N sites (`EwdsSiteDto`) | a new version per changed `site_id` |
-| `community` | `community.event` | array of 1..N communities (`EwdsCommunityDto`) | a new version per changed `communityId` |
+| `facilityEvent` | `facility.event` | array of 1..N facilities (`EwdsFacilityDto`) | a new version per changed `facility_id`, see [Versions and Deletion](#versions-and-deletion) |
+| `siteEvent` | `site.event` | array of 1..N sites (`EwdsSiteDto`) | a new version per changed `site_id` |
+| `communityEvent` | `community.event` | array of 1..N communities (`EwdsCommunityDto`) | a new version per changed `communityId` |
 
 The envelope is the one GSY uses for its own events:
 
@@ -367,11 +372,11 @@ and `400` for an invalid time.
 The event schemas are `int.<eventType>.event.v1.json` in
 `schemas/ewds/intelligent/`, e.g. `int.facility.event.v1.json`. The
 e2e stack uses the `...Test` variants of the inbound topics
-(`measurementsTest`, ..., `orderTest`).
+(`measurementsTest`, `facilityEventTest`, ..., `newOrdersEventTest`).
 
 #### Order Events
 
-FOS publishes new orders on the `order` topic
+FOS publishes new orders on the `newOrdersEvent` topic
 (`EWDS_ORDER_EVENT_TOPIC`). When `EWDS_ENABLE_HANDLER` is on, the
 community client handles only this topic of `gsy.intelligent.events.sub`. It
 polls the channel with the client ID `EWDS_COMMUNITY_CLIENT_ID` + `events` and
@@ -465,10 +470,12 @@ Handling rules:
 
 ##### Order Status Notification Contract
 
-The same `order` topic (`EWDS_ORDER_EVENT_TOPIC`, `orderTest` in E2E) also
-accepts `orderStatus.event`. Both event types use the existing envelope and
-a list of `EwdsOrderDto` records; no additional topic or direction field is
-needed. Consumers must dispatch by `eventType`, not `orderStatus`:
+Status notifications have their own topic, `orderEvent`
+(`EWDS_ORDER_STATUS_EVENT_TOPIC`, `orderEventTest` in E2E), so the community
+client never receives its own rejections on the submission topic. Both event
+types use the existing envelope, a list of `EwdsOrderDto` records and the schema
+`int.order.event.v1.json`. Consumers must dispatch by `eventType`, not
+`orderStatus`:
 
 - `order.event`: FOS submits orders; the community client processes them.
 - `orderStatus.event`: DEX reports statuses to FOS; the community client

@@ -64,8 +64,8 @@ zero-value sentinels.
 ## Order Events
 
 When `EWDS_ENABLE_HANDLER` is on, the binary polls `EWDS_EVENT_SUBSCRIBE_FQCN`
-and handles only the `order.event` messages of the `order` topic
-(`EWDS_ORDER_EVENT_TOPIC`, default `order`); messages of the other topics on
+and handles only the `order.event` messages of the `newOrdersEvent` topic
+(`EWDS_ORDER_EVENT_TOPIC`); messages of the other topics on
 the channel are dropped. For every event it:
 
 1. parses and checks all orders (UUIDv4 `orderId` and `marketId`,
@@ -157,7 +157,8 @@ the role is restored, FOS can resubmit the same order ID; no rejected DB order e
 - `EWDS_COMMUNITY_CLIENT_ID` (default `gsycommunityclient`): EWDS client ID.
   The events channel is polled as `<id>events`; topology and validation queries over EWDS
   poll their response topic as `<id><responseTopic>`.
-- `EWDS_ORDER_EVENT_TOPIC`, `EWDS_EVENT_SUBSCRIBE_FQCN`,
+- `EWDS_ORDER_EVENT_TOPIC` (default `newOrdersEvent`), `EWDS_ORDER_STATUS_EVENT_TOPIC`
+  (default `orderEvent`, for rejections), `EWDS_EVENT_SUBSCRIBE_FQCN`,
   `EWDS_EVENT_BATCH_SIZE` (default 100), `EWDS_EVENT_POLL_INTERVAL_MS`
   (default 1 000 ms), `EWDS_EVENT_HANDLE_ATTEMPTS`
   (default 8), `EWDS_EVENT_RETRY_DELAY_MS` (default 2 000 ms) and the shared

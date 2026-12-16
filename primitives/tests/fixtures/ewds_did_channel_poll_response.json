@@ -1,0 +1,22 @@
+[
+  {
+    "id": "6b22490d160ae01ce2bd82ce",
+    "topicVersion": "1.0.0",
+    "topicName": "helloIntel",
+    "topicOwner": "integration.apps.intelligent.auth.ewc",
+    "topicSchemaType": "JSD7",
+    "payload": "{\"probe\":\"step0\",\"run\":\"2ea081a0\",\"topic\":\"helloIntel\"}",
+    "signature": "0x08199a5fcf9395b1…",
+    "sender": "did:ethr:ewc:0x2Cb2Ea6add86E0D53fD8c5B65AF1c4Eca5377275",
+    "timestampNanos": 1797409037520000000,
+    "timestampISO": "2026-12-16T08:17:17.520+00:00",
+    "transactionId": "step0-2ea081a0-helloIntel-gsy.step0.pub",
+    "payloadEncryption": false,
+    "clientGatewayMessageId": "b9e971e0-faec-449c-b7db-43f4d84bc7db",
+    "topicId": "6a5ecdccf812057cb2a39d82",
+    "signatureValid": "SUCCESS",
+    "decryption": {
+      "status": "NOT_REQUIRED"
+    }
+  }
+]

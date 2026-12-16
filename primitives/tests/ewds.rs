@@ -153,10 +153,16 @@ mod tests {
             schema["properties"]["eventType"]["enum"],
             json!(["order.event", "orderStatus.event"])
         );
-        let topics = EwdsEventTopicConfig::from_env();
+        // Submissions and status notifications share the schema but not the topic, so the
+        // community client never receives its own rejections.
+        let topics = EwdsEventTopicConfig::default();
         assert_eq!(
             topics.for_event_type(EwdsEventType::Order),
-            topics.for_event_type(EwdsEventType::OrderStatus)
+            "newOrdersEvent"
+        );
+        assert_eq!(
+            topics.for_event_type(EwdsEventType::OrderStatus),
+            "orderEvent"
         );
         for status in [
             "submitted",
@@ -854,15 +860,15 @@ mod tests {
     fn event_types_map_to_their_topics() {
         let topics = EwdsEventTopicConfig::default();
         let expected = [
-            "trade",
-            "clearingResult",
-            "market",
+            "tradeEvent",
+            "clearingResultEvent",
+            "marketEvent",
             "measurements",
-            "facility",
-            "site",
-            "community",
-            "order",
-            "order",
+            "facilityEvent",
+            "siteEvent",
+            "communityEvent",
+            "newOrdersEvent",
+            "orderEvent",
         ];
         assert_eq!(EwdsEventType::ALL.len(), expected.len());
         for (event_type, topic) in EwdsEventType::ALL.into_iter().zip(expected) {

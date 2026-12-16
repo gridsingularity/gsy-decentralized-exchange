@@ -112,7 +112,9 @@ fn the_database_schemas_store_dates_and_require_valid_from() {
     let stored = bson::to_document(&community).unwrap();
     assert_eq!(
         stored.get("valid_from"),
-        Some(&Bson::DateTime(bson::DateTime::from_chrono(community.valid_from)))
+        Some(&Bson::DateTime(bson::DateTime::from_chrono(
+            community.valid_from
+        )))
     );
     assert_eq!(
         stored.get("valid_until"),
@@ -120,7 +122,10 @@ fn the_database_schemas_store_dates_and_require_valid_from() {
             community.valid_until.unwrap()
         )))
     );
-    assert_eq!(bson::from_document::<EnergyCommunitySchema>(stored.clone()).unwrap(), community);
+    assert_eq!(
+        bson::from_document::<EnergyCommunitySchema>(stored.clone()).unwrap(),
+        community
+    );
 
     let mut without_valid_from = stored;
     without_valid_from.remove("valid_from");

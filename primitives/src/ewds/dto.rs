@@ -84,6 +84,44 @@ pub struct EwdsDeliverySummary {
     pub total: u32,
 }
 
+/// A channel as the gateway returns it from `GET /api/v2/channels`. Only the fields the services
+/// use are read.
+#[derive(Debug, Clone, PartialEq, Eq, Deserialize)]
+pub struct EwdsChannelDto {
+    pub fqcn: String,
+    #[serde(rename = "type")]
+    pub channel_type: EwdsChannelType,
+    #[serde(default)]
+    pub conditions: EwdsChannelConditionsDto,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Deserialize)]
+#[serde(rename_all = "lowercase")]
+pub enum EwdsChannelType {
+    Pub,
+    Sub,
+    /// The file channels, `upload` and `download`, which the services do not use.
+    #[serde(other)]
+    Other,
+}
+
+#[derive(Debug, Clone, Default, PartialEq, Eq, Deserialize)]
+pub struct EwdsChannelConditionsDto {
+    /// The DIDs that may send on or receive from the channel. The gateway leaves it out for a
+    /// channel restricted by role only.
+    #[serde(default)]
+    pub dids: Vec<String>,
+    #[serde(default)]
+    pub topics: Vec<EwdsChannelTopicDto>,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct EwdsChannelTopicDto {
+    pub topic_name: String,
+    pub owner: String,
+}
+
 #[derive(Debug, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub struct EwdsResponseEnvelope<T> {

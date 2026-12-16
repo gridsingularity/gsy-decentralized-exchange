@@ -1,5 +1,6 @@
 use anyhow::anyhow;
 use primitives::ewds::dto::{EwdsEventEnvelope, EwdsSendMessageDto};
+use primitives::ewds::layout::EwdsChannelLayout;
 use primitives::ewds::{
     invalid_event, EwdsClient, EwdsClientConfig, EwdsEventTopicConfig, EwdsEventType,
     EwdsTopicConfig,
@@ -8,7 +9,7 @@ use serde_json::{json, Value};
 use std::env;
 use std::sync::{Arc, Mutex};
 use std::time::Duration;
-use wiremock::matchers::{method, path, query_param, query_param_is_missing};
+use wiremock::matchers::{body_partial_json, method, path, query_param, query_param_is_missing};
 use wiremock::{Mock, MockServer, ResponseTemplate};
 
 fn client(server: &MockServer) -> EwdsClient {
@@ -27,7 +28,6 @@ fn client_config(server: &MockServer) -> EwdsClientConfig {
         poll_interval_ms: 10,
         empty_response_grace_ms: 0,
         topics: EwdsTopicConfig::default(),
-        event_publish_fqcn: "gsy.events.pub".to_string(),
         event_subscribe_fqcn: "gsy.events.sub".to_string(),
         event_batch_size: 50,
         event_poll_interval_ms: 10,
@@ -41,6 +41,43 @@ fn delivered() -> ResponseTemplate {
     ResponseTemplate::new(200).set_body_json(json!({
         "recipients": {"sent": 1, "failed": 0, "total": 1}
     }))
+}
+
+const PARTNER_DID: &str = "did:ethr:ewc:0x1111111111111111111111111111111111111111";
+
+/// `fos.pub` and `r2m.pub` both carry order status notifications, only `fos.pub` carries trades,
+/// and no publish channel carries community events.
+fn channels() -> Value {
+    let channel = |fqcn: &str, channel_type: &str, topics: &[&str]| {
+        let topics = topics
+            .iter()
+            .map(|topic| json!({"topicName": topic, "owner": "test.owner"}))
+            .collect::<Vec<_>>();
+        json!({"fqcn": fqcn, "type": channel_type, "conditions": {"dids": [PARTNER_DID], "topics": topics}})
+    };
+    json!([
+        channel("fos.pub", "pub", &["orderEvent", "tradeEvent"]),
+        channel("r2m.pub", "pub", &["orderEvent"]),
+        channel("fos.sub", "sub", &["communityEvent"]),
+    ])
+}
+
+fn layout() -> EwdsChannelLayout {
+    EwdsChannelLayout::new(serde_json::from_value(channels()).unwrap(), "test.owner")
+}
+
+/// The messages the gateway received, ordered by channel.
+async fn sent_messages(server: &MockServer) -> Vec<EwdsSendMessageDto> {
+    let mut sent = server
+        .received_requests()
+        .await
+        .unwrap()
+        .iter()
+        .filter(|request| request.url.path() == "/api/v2/messages")
+        .map(|request| serde_json::from_slice::<EwdsSendMessageDto>(&request.body).unwrap())
+        .collect::<Vec<_>>();
+    sent.sort_by(|a, b| a.fqcn.cmp(&b.fqcn));
+    sent
 }
 
 #[tokio::test]
@@ -130,32 +167,118 @@ async fn publish_fails_when_the_gateway_rejects_the_message() {
 }
 
 #[tokio::test]
-async fn publish_event_uses_the_events_channel_and_the_topic_of_its_type() {
+async fn publish_event_sends_on_every_channel_that_carries_its_topic() {
     let server = MockServer::start().await;
     Mock::given(method("POST"))
         .and(path("/api/v2/messages"))
         .respond_with(delivered())
+        .expect(2)
+        .mount(&server)
+        .await;
+    let event = order_status_event("submitted");
+
+    client(&server)
+        .with_layout(layout())
+        .publish_event(&event)
+        .await
+        .unwrap();
+
+    let sent = sent_messages(&server).await;
+    let channels = sent
+        .iter()
+        .map(|message| message.fqcn.as_str())
+        .collect::<Vec<_>>();
+    assert_eq!(channels, ["fos.pub", "r2m.pub"]);
+    for message in &sent {
+        assert_eq!(message.topic_name, "orderEvent");
+        assert_eq!(
+            message.transaction_id,
+            format!("status-submitted-{}", message.fqcn)
+        );
+        assert_eq!(
+            serde_json::from_str::<Value>(&message.payload).unwrap(),
+            serde_json::to_value(&event).unwrap()
+        );
+    }
+}
+
+#[tokio::test]
+async fn publish_event_still_sends_on_the_other_channels_when_one_fails() {
+    let server = MockServer::start().await;
+    Mock::given(method("POST"))
+        .and(path("/api/v2/messages"))
+        .and(body_partial_json(json!({"fqcn": "r2m.pub"})))
+        .respond_with(ResponseTemplate::new(400).set_body_string("unknown topic"))
+        .mount(&server)
+        .await;
+    Mock::given(method("POST"))
+        .and(path("/api/v2/messages"))
+        .respond_with(delivered())
+        .with_priority(10)
+        .mount(&server)
+        .await;
+
+    let error = client(&server)
+        .with_layout(layout())
+        .publish_event(&order_status_event("submitted"))
+        .await
+        .unwrap_err()
+        .to_string();
+
+    assert!(
+        error.starts_with("Event status-submitted (orderStatus.event) was not sent on r2m.pub: "),
+        "{error}"
+    );
+    assert!(error.contains("HTTP 400"), "{error}");
+    assert!(!error.contains("fos.pub"), "{error}");
+    assert_eq!(sent_messages(&server).await.len(), 2);
+}
+
+#[tokio::test]
+async fn publish_event_sends_nothing_when_no_channel_carries_its_topic() {
+    let server = MockServer::start().await;
+    let event = EwdsEventEnvelope {
+        event_type: EwdsEventType::Community,
+        ..order_event("community-1")
+    };
+
+    client(&server)
+        .with_layout(layout())
+        .publish_event(&event)
+        .await
+        .unwrap();
+
+    assert!(server.received_requests().await.unwrap().is_empty());
+}
+
+#[tokio::test]
+async fn publish_event_reads_the_channels_once_for_all_clones_of_a_client() {
+    let server = MockServer::start().await;
+    Mock::given(method("GET"))
+        .and(path("/api/v2/channels"))
+        .respond_with(ResponseTemplate::new(200).set_body_json(channels()))
         .expect(1)
         .mount(&server)
         .await;
-    let event = EwdsEventEnvelope {
-        event_id: "event-4".to_string(),
-        event_type: EwdsEventType::Community,
-        occurred_at: "2026-09-29T10:16:02+00:00".to_string(),
-        data: json!({"communityId": "community-1"}),
+    Mock::given(method("POST"))
+        .and(path("/api/v2/messages"))
+        .respond_with(delivered())
+        .mount(&server)
+        .await;
+    let publisher = client(&server);
+    let trade = EwdsEventEnvelope {
+        event_type: EwdsEventType::Trade,
+        ..order_event("trade-1")
     };
 
-    client(&server).publish_event(&event).await.unwrap();
+    publisher.publish_event(&trade).await.unwrap();
+    publisher.clone().publish_event(&trade).await.unwrap();
 
-    let requests = server.received_requests().await.unwrap();
-    let sent: EwdsSendMessageDto = serde_json::from_slice(&requests[0].body).unwrap();
-    assert_eq!(sent.fqcn, "gsy.events.pub");
-    assert_eq!(sent.topic_name, "community");
-    assert_eq!(sent.transaction_id, "event-4");
-    assert_eq!(
-        serde_json::from_str::<serde_json::Value>(&sent.payload).unwrap(),
-        serde_json::to_value(&event).unwrap()
-    );
+    let sent = sent_messages(&server).await;
+    assert_eq!(sent.len(), 2);
+    assert!(sent
+        .iter()
+        .all(|message| message.fqcn == "fos.pub" && message.topic_name == "tradeEvent"));
 }
 
 fn order_event(event_id: &str) -> EwdsEventEnvelope<Value> {
@@ -185,29 +308,6 @@ fn order_status_event(status: &str) -> EwdsEventEnvelope<Value> {
             "updatedAt": "2026-09-30T09:40:13Z",
         }]),
     }
-}
-
-#[tokio::test]
-async fn status_notifications_publish_on_the_existing_order_topic() {
-    let server = MockServer::start().await;
-    Mock::given(method("POST"))
-        .and(path("/api/v2/messages"))
-        .respond_with(delivered())
-        .expect(1)
-        .mount(&server)
-        .await;
-    let event = order_status_event("submitted");
-    client(&server).publish_event(&event).await.unwrap();
-
-    let requests = server.received_requests().await.unwrap();
-    let sent: EwdsSendMessageDto = serde_json::from_slice(&requests[0].body).unwrap();
-    assert_eq!(sent.fqcn, "gsy.events.pub");
-    assert_eq!(sent.topic_name, "order");
-    assert_eq!(sent.transaction_id, event.event_id);
-    assert_eq!(
-        serde_json::from_str::<Value>(&sent.payload).unwrap(),
-        serde_json::to_value(event).unwrap()
-    );
 }
 
 /// Runs the order event worker against `server` until `expected` events were handled, then
@@ -282,12 +382,12 @@ async fn event_subscriber_polls_the_whole_events_channel() {
         .and(query_param("amount", "50"))
         .respond_with(ResponseTemplate::new(200).set_body_json(json!([
             {
-                "topicName": "order",
+                "topicName": "newOrdersEvent",
                 "topicOwner": "test.owner",
                 "payload": serde_json::to_string(&order_event("order-event")).unwrap(),
             },
             {
-                "topicName": "trade",
+                "topicName": "tradeEvent",
                 "topicOwner": "test.owner",
                 "payload": serde_json::to_string(&EwdsEventEnvelope {
                     event_type: EwdsEventType::Trade,
@@ -295,7 +395,7 @@ async fn event_subscriber_polls_the_whole_events_channel() {
                 }).unwrap(),
             },
             {
-                "topicName": "order",
+                "topicName": "newOrdersEvent",
                 "topicOwner": "other.owner",
                 "payload": serde_json::to_string(&order_event("foreign-event")).unwrap(),
             },
@@ -454,8 +554,8 @@ async fn event_subscriber_keeps_other_topics_going_while_one_waits_for_a_retry()
     Mock::given(method("GET"))
         .and(path("/api/v2/messages"))
         .respond_with(ResponseTemplate::new(200).set_body_json(json!([
-            {"topicName": "order", "payload": serde_json::to_string(&order_event("flaky-order")).unwrap()},
-            {"topicName": "site", "payload": serde_json::to_string(&site_event).unwrap()},
+            {"topicName": "newOrdersEvent", "payload": serde_json::to_string(&order_event("flaky-order")).unwrap()},
+            {"topicName": "siteEvent", "payload": serde_json::to_string(&site_event).unwrap()},
         ])))
         .up_to_n_times(1)
         .mount(&server)
@@ -477,19 +577,16 @@ async fn event_subscriber_keeps_other_topics_going_while_one_waits_for_a_retry()
     let subscriber_handled = handled.clone();
     let subscriber = tokio::spawn(async move {
         subscriber_client
-            .run_event_subscriber(
-                &[EwdsEventType::Order, EwdsEventType::Site],
-                |envelope| {
-                    let handled = subscriber_handled.clone();
-                    async move {
-                        handled.lock().unwrap().push(envelope.event_id.clone());
-                        if envelope.event_id == "flaky-order" {
-                            return Err(anyhow!("database unavailable"));
-                        }
-                        Ok(())
+            .run_event_subscriber(&[EwdsEventType::Order, EwdsEventType::Site], |envelope| {
+                let handled = subscriber_handled.clone();
+                async move {
+                    handled.lock().unwrap().push(envelope.event_id.clone());
+                    if envelope.event_id == "flaky-order" {
+                        return Err(anyhow!("database unavailable"));
                     }
-                },
-            )
+                    Ok(())
+                }
+            })
             .await
     });
 

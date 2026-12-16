@@ -1,0 +1,614 @@
+[
+  {
+    "fqcn": "gsy.intelligent.responses.sub",
+    "useAnonymousExtChannel": false,
+    "messageForms": false,
+    "type": "sub",
+    "conditions": {
+      "topics": [
+        {"topicName": "ordersQueryResponse", "owner": "integration.apps.intelligent.auth.ewc", "topicId": "6a13ea2df074e714abdd1abb", "schemaType": "JSD7"},
+        {"topicName": "tradesQueryResponse", "owner": "integration.apps.intelligent.auth.ewc", "topicId": "6a13ea71f074e714abdd1abf", "schemaType": "JSD7"},
+        {"topicName": "measurementsQueryResponse", "owner": "integration.apps.intelligent.auth.ewc", "topicId": "6a13ea96f074e714abdd1ac3", "schemaType": "JSD7"},
+        {"topicName": "clearingResultsQueryResponse", "owner": "integration.apps.intelligent.auth.ewc", "topicId": "6a86cb3efe7dd416fb2efe03", "schemaType": "JSD7"},
+        {"topicName": "marketsQueryResponse", "owner": "integration.apps.intelligent.auth.ewc", "topicId": "6a86cb3f1eee6444dfd22a08", "schemaType": "JSD7"},
+        {"topicName": "facilitiesQueryResponse", "owner": "integration.apps.intelligent.auth.ewc", "topicId": "6a882adb1eee6444dfd23665", "schemaType": "JSD7"},
+        {"topicName": "facilitiesValidateResponse", "owner": "integration.apps.intelligent.auth.ewc", "topicId": "6afeea7e3dafce4ad8b93f6e", "schemaType": "JSD7"},
+        {"topicName": "guaranteesOfOriginQueryResponse", "owner": "integration.apps.intelligent.auth.ewc", "topicId": "6ace2f3d169339605667bbc0", "schemaType": "JSD7"},
+        {"topicName": "idsQueryResponse", "owner": "integration.apps.intelligent.auth.ewc", "topicId": "6a6860bb95552023bd54190c", "schemaType": "JSD7"},
+        {"topicName": "communitiesQueryResponse", "owner": "integration.apps.intelligent.auth.ewc", "topicId": "6a841723fe7dd416fb2ec5b5", "schemaType": "JSD7"},
+        {"topicName": "ordersQueryTestResponse", "owner": "integration.apps.intelligent.auth.ewc", "topicId": "6a86cb3f1eee6444dfd22a0a", "schemaType": "JSD7"},
+        {"topicName": "tradesQueryTestResponse", "owner": "integration.apps.intelligent.auth.ewc", "topicId": "6a86cb40fe7dd416fb2efe05", "schemaType": "JSD7"},
+        {"topicName": "measurementsQueryTestResponse", "owner": "integration.apps.intelligent.auth.ewc", "topicId": "6a86cb411eee6444dfd22a0c", "schemaType": "JSD7"},
+        {"topicName": "clearingResultsQueryTestResponse", "owner": "integration.apps.intelligent.auth.ewc", "topicId": "6a86cb421eee6444dfd22a0e", "schemaType": "JSD7"},
+        {"topicName": "marketsQueryTestResponse", "owner": "integration.apps.intelligent.auth.ewc", "topicId": "6a86cb431eee6444dfd22a10", "schemaType": "JSD7"},
+        {"topicName": "facilitiesQueryTestResponse", "owner": "integration.apps.intelligent.auth.ewc", "topicId": "6a882adf1eee6444dfd2366a", "schemaType": "JSD7"},
+        {"topicName": "facilitiesValidateTestResponse", "owner": "integration.apps.intelligent.auth.ewc", "topicId": "6afeea80e92c5927e3dbe7f1", "schemaType": "JSD7"},
+        {"topicName": "guaranteesOfOriginQueryTestResponse", "owner": "integration.apps.intelligent.auth.ewc", "topicId": "6abbd5883a0cb15134175742", "schemaType": "JSD7"},
+        {"topicName": "idsQueryTestResponse", "owner": "integration.apps.intelligent.auth.ewc", "topicId": "6aa9329b23afa50dafef3b4c", "schemaType": "JSD7"},
+        {"topicName": "communitiesQueryTestResponse", "owner": "integration.apps.intelligent.auth.ewc", "topicId": "6a8fe98cd1f4ce1a30784bd4", "schemaType": "JSD7"}
+      ],
+      "roles": ["user.roles.integration.apps.intelligent.auth.ewc"],
+      "qualifiedDids": [
+        "did:ethr:ewc:0x1111111111111111111111111111111111111111",
+        "did:ethr:ewc:0x2222222222222222222222222222222222222222",
+        "did:ethr:ewc:0x3333333333333333333333333333333333333333",
+        "did:ethr:ewc:0x4444444444444444444444444444444444444444",
+        "did:ethr:ewc:0x5555555555555555555555555555555555555555",
+        "did:ethr:ewc:0x6666666666666666666666666666666666666666",
+        "did:ethr:ewc:0x7777777777777777777777777777777777777777",
+        "did:ethr:ewc:0x8888888888888888888888888888888888888888",
+        "did:ethr:ewc:0x9999999999999999999999999999999999999999",
+        "did:ethr:ewc:0xaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa"
+      ],
+      "responseTopics": []
+    },
+    "payloadEncryption": false,
+    "createdDate": "2026-06-05T09:40:32.614Z",
+    "updatedDate": "2026-11-19T12:26:38.618Z"
+  },
+  {
+    "fqcn": "greenvolt.sub",
+    "useAnonymousExtChannel": false,
+    "messageForms": false,
+    "type": "sub",
+    "conditions": {
+      "topics": [
+        {"topicName": "communityEvent", "owner": "integration.apps.intelligent.auth.ewc", "topicId": "6b2262aeba7a603cd6b2c914", "schemaType": "JSD7"},
+        {"topicName": "facilityEvent", "owner": "integration.apps.intelligent.auth.ewc", "topicId": "6b2262ae160ae01ce2bd86ea", "schemaType": "JSD7"},
+        {"topicName": "siteEvent", "owner": "integration.apps.intelligent.auth.ewc", "topicId": "6b2262afba7a603cd6b2c916", "schemaType": "JSD7"},
+        {"topicName": "facilityMeasurement", "owner": "integration.apps.intelligent.auth.ewc", "topicId": "6a7ab44205e016161ae6a95f", "schemaType": "JSD7"}
+      ],
+      "dids": ["did:ethr:ewc:0xbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb"],
+      "roles": [],
+      "qualifiedDids": ["did:ethr:ewc:0xbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb"],
+      "responseTopics": []
+    },
+    "payloadEncryption": false,
+    "createdDate": "2026-12-16T10:08:13.962Z",
+    "updatedDate": "2026-12-16T10:08:13.962Z"
+  },
+  {
+    "fqcn": "aran.sub",
+    "useAnonymousExtChannel": false,
+    "messageForms": false,
+    "type": "sub",
+    "conditions": {
+      "topics": [
+        {"topicName": "communityEvent", "owner": "integration.apps.intelligent.auth.ewc", "topicId": "6b2262aeba7a603cd6b2c914", "schemaType": "JSD7"},
+        {"topicName": "facilityEvent", "owner": "integration.apps.intelligent.auth.ewc", "topicId": "6b2262ae160ae01ce2bd86ea", "schemaType": "JSD7"},
+        {"topicName": "siteEvent", "owner": "integration.apps.intelligent.auth.ewc", "topicId": "6b2262afba7a603cd6b2c916", "schemaType": "JSD7"},
+        {"topicName": "facilityMeasurement", "owner": "integration.apps.intelligent.auth.ewc", "topicId": "6a7ab44205e016161ae6a95f", "schemaType": "JSD7"}
+      ],
+      "dids": ["did:ethr:ewc:0xcccccccccccccccccccccccccccccccccccccccc"],
+      "roles": [],
+      "qualifiedDids": ["did:ethr:ewc:0xcccccccccccccccccccccccccccccccccccccccc"],
+      "responseTopics": []
+    },
+    "payloadEncryption": false,
+    "createdDate": "2026-12-16T10:08:26.209Z",
+    "updatedDate": "2026-12-16T10:08:26.209Z"
+  },
+  {
+    "fqcn": "gsy.sub",
+    "useAnonymousExtChannel": false,
+    "messageForms": false,
+    "type": "sub",
+    "conditions": {
+      "topics": [
+        {"topicName": "facilitiesValidate", "owner": "integration.apps.intelligent.auth.ewc", "topicId": "6afeea7d3dafce4ad8b93f4c", "schemaType": "JSD7"},
+        {"topicName": "idsQuery", "owner": "integration.apps.intelligent.auth.ewc", "topicId": "6a685fd9f812057cb2a3ab0a", "schemaType": "JSD7"},
+        {"topicName": "ordersQuery", "owner": "integration.apps.intelligent.auth.ewc", "topicId": "6a13e8a5f074e714abdd1ab9", "schemaType": "JSD7"},
+        {"topicName": "tradesQuery", "owner": "integration.apps.intelligent.auth.ewc", "topicId": "6a13ea5ef074e714abdd1abd", "schemaType": "JSD7"},
+        {"topicName": "measurementsQuery", "owner": "integration.apps.intelligent.auth.ewc", "topicId": "6a13ea85f074e714abdd1ac1", "schemaType": "JSD7"},
+        {"topicName": "communitiesQuery", "owner": "integration.apps.intelligent.auth.ewc", "topicId": "6a8416f01eee6444dfd1ecb6", "schemaType": "JSD7"},
+        {"topicName": "facilitiesQuery", "owner": "integration.apps.intelligent.auth.ewc", "topicId": "6a882ad51eee6444dfd2365c", "schemaType": "JSD7"},
+        {"topicName": "marketsQuery", "owner": "integration.apps.intelligent.auth.ewc", "topicId": "6a86cb381eee6444dfd22a03", "schemaType": "JSD7"},
+        {"topicName": "facilitiesValidateResponse", "owner": "integration.apps.intelligent.auth.ewc", "topicId": "6afeea7e3dafce4ad8b93f6e", "schemaType": "JSD7"},
+        {"topicName": "idsQueryResponse", "owner": "integration.apps.intelligent.auth.ewc", "topicId": "6a6860bb95552023bd54190c", "schemaType": "JSD7"},
+        {"topicName": "ordersQueryResponse", "owner": "integration.apps.intelligent.auth.ewc", "topicId": "6a13ea2df074e714abdd1abb", "schemaType": "JSD7"},
+        {"topicName": "tradesQueryResponse", "owner": "integration.apps.intelligent.auth.ewc", "topicId": "6a13ea71f074e714abdd1abf", "schemaType": "JSD7"},
+        {"topicName": "measurementsQueryResponse", "owner": "integration.apps.intelligent.auth.ewc", "topicId": "6a13ea96f074e714abdd1ac3", "schemaType": "JSD7"},
+        {"topicName": "communitiesQueryResponse", "owner": "integration.apps.intelligent.auth.ewc", "topicId": "6a841723fe7dd416fb2ec5b5", "schemaType": "JSD7"},
+        {"topicName": "facilitiesQueryResponse", "owner": "integration.apps.intelligent.auth.ewc", "topicId": "6a882adb1eee6444dfd23665", "schemaType": "JSD7"},
+        {"topicName": "marketsQueryResponse", "owner": "integration.apps.intelligent.auth.ewc", "topicId": "6a86cb3f1eee6444dfd22a08", "schemaType": "JSD7"}
+      ],
+      "dids": ["did:ethr:ewc:0x3333333333333333333333333333333333333333"],
+      "roles": [],
+      "qualifiedDids": ["did:ethr:ewc:0x3333333333333333333333333333333333333333"],
+      "responseTopics": []
+    },
+    "payloadEncryption": false,
+    "createdDate": "2026-12-16T10:09:18.658Z",
+    "updatedDate": "2026-12-16T10:09:18.658Z"
+  },
+  {
+    "fqcn": "ewag.pub",
+    "useAnonymousExtChannel": false,
+    "messageForms": false,
+    "type": "pub",
+    "conditions": {
+      "topics": [
+        {"topicName": "guaranteesOfOriginQueryResponse", "owner": "integration.apps.intelligent.auth.ewc", "topicId": "6ace2f3d169339605667bbc0", "schemaType": "JSD7"}
+      ],
+      "dids": ["did:ethr:ewc:0x1111111111111111111111111111111111111111"],
+      "roles": [],
+      "qualifiedDids": ["did:ethr:ewc:0x1111111111111111111111111111111111111111"],
+      "responseTopics": []
+    },
+    "payloadEncryption": false,
+    "createdDate": "2026-12-16T10:09:40.085Z",
+    "updatedDate": "2026-12-16T10:09:40.085Z"
+  },
+  {
+    "fqcn": "blooo.pub",
+    "useAnonymousExtChannel": false,
+    "messageForms": false,
+    "type": "pub",
+    "conditions": {
+      "topics": [
+        {"topicName": "tradesQueryResponse", "owner": "integration.apps.intelligent.auth.ewc", "topicId": "6a13ea71f074e714abdd1abf", "schemaType": "JSD7"}
+      ],
+      "dids": ["did:ethr:ewc:0x8888888888888888888888888888888888888888"],
+      "roles": [],
+      "qualifiedDids": ["did:ethr:ewc:0x8888888888888888888888888888888888888888"],
+      "responseTopics": []
+    },
+    "payloadEncryption": false,
+    "createdDate": "2026-12-16T10:09:53.906Z",
+    "updatedDate": "2026-12-16T10:09:53.906Z"
+  },
+  {
+    "fqcn": "blooo.sub",
+    "useAnonymousExtChannel": false,
+    "messageForms": false,
+    "type": "sub",
+    "conditions": {
+      "topics": [
+        {"topicName": "tradesQuery", "owner": "integration.apps.intelligent.auth.ewc", "topicId": "6a13ea5ef074e714abdd1abd", "schemaType": "JSD7"}
+      ],
+      "dids": ["did:ethr:ewc:0x8888888888888888888888888888888888888888"],
+      "roles": [],
+      "qualifiedDids": ["did:ethr:ewc:0x8888888888888888888888888888888888888888"],
+      "responseTopics": []
+    },
+    "payloadEncryption": false,
+    "createdDate": "2026-12-16T10:10:00.903Z",
+    "updatedDate": "2026-12-16T10:10:00.903Z"
+  },
+  {
+    "fqcn": "gsy.intelligent.events.pub",
+    "useAnonymousExtChannel": false,
+    "messageForms": false,
+    "type": "pub",
+    "conditions": {
+      "topics": [
+        {"topicName": "trade", "owner": "integration.apps.intelligent.auth.ewc", "topicId": "6ac640e2116b157d60fdcb0f", "schemaType": "JSD7"},
+        {"topicName": "clearingResult", "owner": "integration.apps.intelligent.auth.ewc", "topicId": "6ac640e3116b157d60fdcb11", "schemaType": "JSD7"},
+        {"topicName": "market", "owner": "integration.apps.intelligent.auth.ewc", "topicId": "6ac640e43a0cb151341845d4", "schemaType": "JSD7"},
+        {"topicName": "measurements", "owner": "integration.apps.intelligent.auth.ewc", "topicId": "6ac897363a0cb1513418c636", "schemaType": "JSD7"},
+        {"topicName": "facility", "owner": "integration.apps.intelligent.auth.ewc", "topicId": "6ac89737116b157d60fe4c83", "schemaType": "JSD7"},
+        {"topicName": "site", "owner": "integration.apps.intelligent.auth.ewc", "topicId": "6ac89738116b157d60fe4c85", "schemaType": "JSD7"},
+        {"topicName": "community", "owner": "integration.apps.intelligent.auth.ewc", "topicId": "6ac89739116b157d60fe4c87", "schemaType": "JSD7"},
+        {"topicName": "order", "owner": "integration.apps.intelligent.auth.ewc", "topicId": "6ac8973b116b157d60fe4c89", "schemaType": "JSD7"},
+        {"topicName": "tradeTest", "owner": "integration.apps.intelligent.auth.ewc", "topicId": "6ac640e5116b157d60fdcb13", "schemaType": "JSD7"},
+        {"topicName": "clearingResultTest", "owner": "integration.apps.intelligent.auth.ewc", "topicId": "6ac640e6116b157d60fdcb15", "schemaType": "JSD7"},
+        {"topicName": "marketTest", "owner": "integration.apps.intelligent.auth.ewc", "topicId": "6ac640e7116b157d60fdcb17", "schemaType": "JSD7"},
+        {"topicName": "measurementsTest", "owner": "integration.apps.intelligent.auth.ewc", "topicId": "6ac8973b3a0cb1513418c638", "schemaType": "JSD7"},
+        {"topicName": "facilityTest", "owner": "integration.apps.intelligent.auth.ewc", "topicId": "6ac8973c3a0cb1513418c63a", "schemaType": "JSD7"},
+        {"topicName": "siteTest", "owner": "integration.apps.intelligent.auth.ewc", "topicId": "6ac8973d3a0cb1513418c63c", "schemaType": "JSD7"},
+        {"topicName": "communityTest", "owner": "integration.apps.intelligent.auth.ewc", "topicId": "6ac8973e3a0cb1513418c63e", "schemaType": "JSD7"},
+        {"topicName": "orderTest", "owner": "integration.apps.intelligent.auth.ewc", "topicId": "6ac8973f116b157d60fe4c8b", "schemaType": "JSD7"}
+      ],
+      "roles": ["user.roles.integration.apps.intelligent.auth.ewc"],
+      "qualifiedDids": [
+        "did:ethr:ewc:0x1111111111111111111111111111111111111111",
+        "did:ethr:ewc:0x2222222222222222222222222222222222222222",
+        "did:ethr:ewc:0x3333333333333333333333333333333333333333",
+        "did:ethr:ewc:0x4444444444444444444444444444444444444444",
+        "did:ethr:ewc:0x5555555555555555555555555555555555555555",
+        "did:ethr:ewc:0x6666666666666666666666666666666666666666",
+        "did:ethr:ewc:0x7777777777777777777777777777777777777777",
+        "did:ethr:ewc:0x8888888888888888888888888888888888888888",
+        "did:ethr:ewc:0x9999999999999999999999999999999999999999",
+        "did:ethr:ewc:0xaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa"
+      ],
+      "responseTopics": []
+    },
+    "payloadEncryption": false,
+    "createdDate": "2026-10-01T14:18:49.055Z",
+    "updatedDate": "2026-11-12T13:42:03.676Z"
+  },
+  {
+    "fqcn": "gsy.intelligent.requests.pub",
+    "useAnonymousExtChannel": false,
+    "messageForms": false,
+    "type": "pub",
+    "conditions": {
+      "topics": [
+        {"topicName": "ordersQuery", "owner": "integration.apps.intelligent.auth.ewc", "topicId": "6a13e8a5f074e714abdd1ab9", "schemaType": "JSD7"},
+        {"topicName": "tradesQuery", "owner": "integration.apps.intelligent.auth.ewc", "topicId": "6a13ea5ef074e714abdd1abd", "schemaType": "JSD7"},
+        {"topicName": "measurementsQuery", "owner": "integration.apps.intelligent.auth.ewc", "topicId": "6a13ea85f074e714abdd1ac1", "schemaType": "JSD7"},
+        {"topicName": "clearingResultsQuery", "owner": "integration.apps.intelligent.auth.ewc", "topicId": "6a86cb37fe7dd416fb2efdfa", "schemaType": "JSD7"},
+        {"topicName": "marketsQuery", "owner": "integration.apps.intelligent.auth.ewc", "topicId": "6a86cb381eee6444dfd22a03", "schemaType": "JSD7"},
+        {"topicName": "facilitiesQuery", "owner": "integration.apps.intelligent.auth.ewc", "topicId": "6a882ad51eee6444dfd2365c", "schemaType": "JSD7"},
+        {"topicName": "facilitiesValidate", "owner": "integration.apps.intelligent.auth.ewc", "topicId": "6afeea7d3dafce4ad8b93f4c", "schemaType": "JSD7"},
+        {"topicName": "guaranteesOfOriginQuery", "owner": "integration.apps.intelligent.auth.ewc", "topicId": "6ace2f3ba8789902c9208b24", "schemaType": "JSD7"},
+        {"topicName": "idsQuery", "owner": "integration.apps.intelligent.auth.ewc", "topicId": "6a685fd9f812057cb2a3ab0a", "schemaType": "JSD7"},
+        {"topicName": "communitiesQuery", "owner": "integration.apps.intelligent.auth.ewc", "topicId": "6a8416f01eee6444dfd1ecb6", "schemaType": "JSD7"},
+        {"topicName": "ordersQueryTest", "owner": "integration.apps.intelligent.auth.ewc", "topicId": "6a86bdf1fe7dd416fb2efdea", "schemaType": "JSD7"},
+        {"topicName": "tradesQueryTest", "owner": "integration.apps.intelligent.auth.ewc", "topicId": "6a86beacfe7dd416fb2efdee", "schemaType": "JSD7"},
+        {"topicName": "measurementsQueryTest", "owner": "integration.apps.intelligent.auth.ewc", "topicId": "6a86bed3fe7dd416fb2efdf0", "schemaType": "JSD7"},
+        {"topicName": "clearingResultsQueryTest", "owner": "integration.apps.intelligent.auth.ewc", "topicId": "6a86cb3afe7dd416fb2efdfd", "schemaType": "JSD7"},
+        {"topicName": "marketsQueryTest", "owner": "integration.apps.intelligent.auth.ewc", "topicId": "6a86cb3bfe7dd416fb2efdff", "schemaType": "JSD7"},
+        {"topicName": "facilitiesQueryTest", "owner": "integration.apps.intelligent.auth.ewc", "topicId": "6a882ad81eee6444dfd23661", "schemaType": "JSD7"},
+        {"topicName": "facilitiesValidateTest", "owner": "integration.apps.intelligent.auth.ewc", "topicId": "6afeea7e3dafce4ad8b93f6c", "schemaType": "JSD7"},
+        {"topicName": "guaranteesOfOriginQueryTest", "owner": "integration.apps.intelligent.auth.ewc", "topicId": "6abbd5873a0cb15134175740", "schemaType": "JSD7"},
+        {"topicName": "idsQueryTest", "owner": "integration.apps.intelligent.auth.ewc", "topicId": "6aa93292f96bbc7a3946dfc3", "schemaType": "JSD7"},
+        {"topicName": "communitiesQueryTest", "owner": "integration.apps.intelligent.auth.ewc", "topicId": "6a8fe97ed1f4ce1a30784bcd", "schemaType": "JSD7"}
+      ],
+      "roles": ["user.roles.integration.apps.intelligent.auth.ewc"],
+      "qualifiedDids": [
+        "did:ethr:ewc:0x1111111111111111111111111111111111111111",
+        "did:ethr:ewc:0x2222222222222222222222222222222222222222",
+        "did:ethr:ewc:0x3333333333333333333333333333333333333333",
+        "did:ethr:ewc:0x4444444444444444444444444444444444444444",
+        "did:ethr:ewc:0x5555555555555555555555555555555555555555",
+        "did:ethr:ewc:0x6666666666666666666666666666666666666666",
+        "did:ethr:ewc:0x7777777777777777777777777777777777777777",
+        "did:ethr:ewc:0x8888888888888888888888888888888888888888",
+        "did:ethr:ewc:0x9999999999999999999999999999999999999999",
+        "did:ethr:ewc:0xaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa"
+      ],
+      "responseTopics": []
+    },
+    "payloadEncryption": false,
+    "createdDate": "2026-06-05T09:26:32.899Z",
+    "updatedDate": "2026-11-19T12:24:45.740Z"
+  },
+  {
+    "fqcn": "gsy.intelligent.requests.sub",
+    "useAnonymousExtChannel": false,
+    "messageForms": false,
+    "type": "sub",
+    "conditions": {
+      "topics": [
+        {"topicName": "ordersQuery", "owner": "integration.apps.intelligent.auth.ewc", "topicId": "6a13e8a5f074e714abdd1ab9", "schemaType": "JSD7"},
+        {"topicName": "tradesQuery", "owner": "integration.apps.intelligent.auth.ewc", "topicId": "6a13ea5ef074e714abdd1abd", "schemaType": "JSD7"},
+        {"topicName": "measurementsQuery", "owner": "integration.apps.intelligent.auth.ewc", "topicId": "6a13ea85f074e714abdd1ac1", "schemaType": "JSD7"},
+        {"topicName": "clearingResultsQuery", "owner": "integration.apps.intelligent.auth.ewc", "topicId": "6a86cb37fe7dd416fb2efdfa", "schemaType": "JSD7"},
+        {"topicName": "marketsQuery", "owner": "integration.apps.intelligent.auth.ewc", "topicId": "6a86cb381eee6444dfd22a03", "schemaType": "JSD7"},
+        {"topicName": "facilitiesQuery", "owner": "integration.apps.intelligent.auth.ewc", "topicId": "6a882ad51eee6444dfd2365c", "schemaType": "JSD7"},
+        {"topicName": "facilitiesValidate", "owner": "integration.apps.intelligent.auth.ewc", "topicId": "6afeea7d3dafce4ad8b93f4c", "schemaType": "JSD7"},
+        {"topicName": "guaranteesOfOriginQuery", "owner": "integration.apps.intelligent.auth.ewc", "topicId": "6ace2f3ba8789902c9208b24", "schemaType": "JSD7"},
+        {"topicName": "idsQuery", "owner": "integration.apps.intelligent.auth.ewc", "topicId": "6a685fd9f812057cb2a3ab0a", "schemaType": "JSD7"},
+        {"topicName": "communitiesQuery", "owner": "integration.apps.intelligent.auth.ewc", "topicId": "6a8416f01eee6444dfd1ecb6", "schemaType": "JSD7"},
+        {"topicName": "ordersQueryTest", "owner": "integration.apps.intelligent.auth.ewc", "topicId": "6a86bdf1fe7dd416fb2efdea", "schemaType": "JSD7"},
+        {"topicName": "tradesQueryTest", "owner": "integration.apps.intelligent.auth.ewc", "topicId": "6a86beacfe7dd416fb2efdee", "schemaType": "JSD7"},
+        {"topicName": "measurementsQueryTest", "owner": "integration.apps.intelligent.auth.ewc", "topicId": "6a86bed3fe7dd416fb2efdf0", "schemaType": "JSD7"},
+        {"topicName": "clearingResultsQueryTest", "owner": "integration.apps.intelligent.auth.ewc", "topicId": "6a86cb3afe7dd416fb2efdfd", "schemaType": "JSD7"},
+        {"topicName": "marketsQueryTest", "owner": "integration.apps.intelligent.auth.ewc", "topicId": "6a86cb3bfe7dd416fb2efdff", "schemaType": "JSD7"},
+        {"topicName": "facilitiesQueryTest", "owner": "integration.apps.intelligent.auth.ewc", "topicId": "6a882ad81eee6444dfd23661", "schemaType": "JSD7"},
+        {"topicName": "facilitiesValidateTest", "owner": "integration.apps.intelligent.auth.ewc", "topicId": "6afeea7e3dafce4ad8b93f6c", "schemaType": "JSD7"},
+        {"topicName": "guaranteesOfOriginQueryTest", "owner": "integration.apps.intelligent.auth.ewc", "topicId": "6abbd5873a0cb15134175740", "schemaType": "JSD7"},
+        {"topicName": "idsQueryTest", "owner": "integration.apps.intelligent.auth.ewc", "topicId": "6aa93292f96bbc7a3946dfc3", "schemaType": "JSD7"},
+        {"topicName": "communitiesQueryTest", "owner": "integration.apps.intelligent.auth.ewc", "topicId": "6a8fe97ed1f4ce1a30784bcd", "schemaType": "JSD7"}
+      ],
+      "roles": ["user.roles.integration.apps.intelligent.auth.ewc"],
+      "qualifiedDids": [
+        "did:ethr:ewc:0x1111111111111111111111111111111111111111",
+        "did:ethr:ewc:0x2222222222222222222222222222222222222222",
+        "did:ethr:ewc:0x3333333333333333333333333333333333333333",
+        "did:ethr:ewc:0x4444444444444444444444444444444444444444",
+        "did:ethr:ewc:0x5555555555555555555555555555555555555555",
+        "did:ethr:ewc:0x6666666666666666666666666666666666666666",
+        "did:ethr:ewc:0x7777777777777777777777777777777777777777",
+        "did:ethr:ewc:0x8888888888888888888888888888888888888888",
+        "did:ethr:ewc:0x9999999999999999999999999999999999999999",
+        "did:ethr:ewc:0xaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa"
+      ],
+      "responseTopics": []
+    },
+    "payloadEncryption": false,
+    "createdDate": "2026-06-05T09:38:49.131Z",
+    "updatedDate": "2026-11-19T12:25:23.504Z"
+  },
+  {
+    "fqcn": "gsy.intelligent.events.sub",
+    "useAnonymousExtChannel": false,
+    "messageForms": false,
+    "type": "sub",
+    "conditions": {
+      "topics": [
+        {"topicName": "trade", "owner": "integration.apps.intelligent.auth.ewc", "topicId": "6ac640e2116b157d60fdcb0f", "schemaType": "JSD7"},
+        {"topicName": "clearingResult", "owner": "integration.apps.intelligent.auth.ewc", "topicId": "6ac640e3116b157d60fdcb11", "schemaType": "JSD7"},
+        {"topicName": "market", "owner": "integration.apps.intelligent.auth.ewc", "topicId": "6ac640e43a0cb151341845d4", "schemaType": "JSD7"},
+        {"topicName": "measurements", "owner": "integration.apps.intelligent.auth.ewc", "topicId": "6ac897363a0cb1513418c636", "schemaType": "JSD7"},
+        {"topicName": "facility", "owner": "integration.apps.intelligent.auth.ewc", "topicId": "6ac89737116b157d60fe4c83", "schemaType": "JSD7"},
+        {"topicName": "site", "owner": "integration.apps.intelligent.auth.ewc", "topicId": "6ac89738116b157d60fe4c85", "schemaType": "JSD7"},
+        {"topicName": "community", "owner": "integration.apps.intelligent.auth.ewc", "topicId": "6ac89739116b157d60fe4c87", "schemaType": "JSD7"},
+        {"topicName": "order", "owner": "integration.apps.intelligent.auth.ewc", "topicId": "6ac8973b116b157d60fe4c89", "schemaType": "JSD7"},
+        {"topicName": "tradeTest", "owner": "integration.apps.intelligent.auth.ewc", "topicId": "6ac640e5116b157d60fdcb13", "schemaType": "JSD7"},
+        {"topicName": "clearingResultTest", "owner": "integration.apps.intelligent.auth.ewc", "topicId": "6ac640e6116b157d60fdcb15", "schemaType": "JSD7"},
+        {"topicName": "marketTest", "owner": "integration.apps.intelligent.auth.ewc", "topicId": "6ac640e7116b157d60fdcb17", "schemaType": "JSD7"},
+        {"topicName": "measurementsTest", "owner": "integration.apps.intelligent.auth.ewc", "topicId": "6ac8973b3a0cb1513418c638", "schemaType": "JSD7"},
+        {"topicName": "facilityTest", "owner": "integration.apps.intelligent.auth.ewc", "topicId": "6ac8973c3a0cb1513418c63a", "schemaType": "JSD7"},
+        {"topicName": "siteTest", "owner": "integration.apps.intelligent.auth.ewc", "topicId": "6ac8973d3a0cb1513418c63c", "schemaType": "JSD7"},
+        {"topicName": "communityTest", "owner": "integration.apps.intelligent.auth.ewc", "topicId": "6ac8973e3a0cb1513418c63e", "schemaType": "JSD7"},
+        {"topicName": "orderTest", "owner": "integration.apps.intelligent.auth.ewc", "topicId": "6ac8973f116b157d60fe4c8b", "schemaType": "JSD7"}
+      ],
+      "roles": ["user.roles.integration.apps.intelligent.auth.ewc"],
+      "qualifiedDids": [
+        "did:ethr:ewc:0x1111111111111111111111111111111111111111",
+        "did:ethr:ewc:0x2222222222222222222222222222222222222222",
+        "did:ethr:ewc:0x3333333333333333333333333333333333333333",
+        "did:ethr:ewc:0x4444444444444444444444444444444444444444",
+        "did:ethr:ewc:0x5555555555555555555555555555555555555555",
+        "did:ethr:ewc:0x6666666666666666666666666666666666666666",
+        "did:ethr:ewc:0x7777777777777777777777777777777777777777",
+        "did:ethr:ewc:0x8888888888888888888888888888888888888888",
+        "did:ethr:ewc:0x9999999999999999999999999999999999999999",
+        "did:ethr:ewc:0xaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa"
+      ],
+      "responseTopics": []
+    },
+    "payloadEncryption": false,
+    "createdDate": "2026-10-01T14:19:10.269Z",
+    "updatedDate": "2026-11-12T13:42:05.089Z"
+  },
+  {
+    "fqcn": "gsy.intelligent.responses.pub",
+    "useAnonymousExtChannel": false,
+    "messageForms": false,
+    "type": "pub",
+    "conditions": {
+      "topics": [
+        {"topicName": "ordersQueryResponse", "owner": "integration.apps.intelligent.auth.ewc", "topicId": "6a13ea2df074e714abdd1abb", "schemaType": "JSD7"},
+        {"topicName": "tradesQueryResponse", "owner": "integration.apps.intelligent.auth.ewc", "topicId": "6a13ea71f074e714abdd1abf", "schemaType": "JSD7"},
+        {"topicName": "measurementsQueryResponse", "owner": "integration.apps.intelligent.auth.ewc", "topicId": "6a13ea96f074e714abdd1ac3", "schemaType": "JSD7"},
+        {"topicName": "clearingResultsQueryResponse", "owner": "integration.apps.intelligent.auth.ewc", "topicId": "6a86cb3efe7dd416fb2efe03", "schemaType": "JSD7"},
+        {"topicName": "marketsQueryResponse", "owner": "integration.apps.intelligent.auth.ewc", "topicId": "6a86cb3f1eee6444dfd22a08", "schemaType": "JSD7"},
+        {"topicName": "facilitiesQueryResponse", "owner": "integration.apps.intelligent.auth.ewc", "topicId": "6a882adb1eee6444dfd23665", "schemaType": "JSD7"},
+        {"topicName": "facilitiesValidateResponse", "owner": "integration.apps.intelligent.auth.ewc", "topicId": "6afeea7e3dafce4ad8b93f6e", "schemaType": "JSD7"},
+        {"topicName": "guaranteesOfOriginQueryResponse", "owner": "integration.apps.intelligent.auth.ewc", "topicId": "6ace2f3d169339605667bbc0", "schemaType": "JSD7"},
+        {"topicName": "idsQueryResponse", "owner": "integration.apps.intelligent.auth.ewc", "topicId": "6a6860bb95552023bd54190c", "schemaType": "JSD7"},
+        {"topicName": "communitiesQueryResponse", "owner": "integration.apps.intelligent.auth.ewc", "topicId": "6a841723fe7dd416fb2ec5b5", "schemaType": "JSD7"},
+        {"topicName": "ordersQueryTestResponse", "owner": "integration.apps.intelligent.auth.ewc", "topicId": "6a86cb3f1eee6444dfd22a0a", "schemaType": "JSD7"},
+        {"topicName": "tradesQueryTestResponse", "owner": "integration.apps.intelligent.auth.ewc", "topicId": "6a86cb40fe7dd416fb2efe05", "schemaType": "JSD7"},
+        {"topicName": "measurementsQueryTestResponse", "owner": "integration.apps.intelligent.auth.ewc", "topicId": "6a86cb411eee6444dfd22a0c", "schemaType": "JSD7"},
+        {"topicName": "clearingResultsQueryTestResponse", "owner": "integration.apps.intelligent.auth.ewc", "topicId": "6a86cb421eee6444dfd22a0e", "schemaType": "JSD7"},
+        {"topicName": "marketsQueryTestResponse", "owner": "integration.apps.intelligent.auth.ewc", "topicId": "6a86cb431eee6444dfd22a10", "schemaType": "JSD7"},
+        {"topicName": "facilitiesQueryTestResponse", "owner": "integration.apps.intelligent.auth.ewc", "topicId": "6a882adf1eee6444dfd2366a", "schemaType": "JSD7"},
+        {"topicName": "facilitiesValidateTestResponse", "owner": "integration.apps.intelligent.auth.ewc", "topicId": "6afeea80e92c5927e3dbe7f1", "schemaType": "JSD7"},
+        {"topicName": "guaranteesOfOriginQueryTestResponse", "owner": "integration.apps.intelligent.auth.ewc", "topicId": "6abbd5883a0cb15134175742", "schemaType": "JSD7"},
+        {"topicName": "idsQueryTestResponse", "owner": "integration.apps.intelligent.auth.ewc", "topicId": "6aa9329b23afa50dafef3b4c", "schemaType": "JSD7"},
+        {"topicName": "communitiesQueryTestResponse", "owner": "integration.apps.intelligent.auth.ewc", "topicId": "6a8fe98cd1f4ce1a30784bd4", "schemaType": "JSD7"}
+      ],
+      "roles": ["user.roles.integration.apps.intelligent.auth.ewc"],
+      "qualifiedDids": [
+        "did:ethr:ewc:0x1111111111111111111111111111111111111111",
+        "did:ethr:ewc:0x2222222222222222222222222222222222222222",
+        "did:ethr:ewc:0x3333333333333333333333333333333333333333",
+        "did:ethr:ewc:0x4444444444444444444444444444444444444444",
+        "did:ethr:ewc:0x5555555555555555555555555555555555555555",
+        "did:ethr:ewc:0x6666666666666666666666666666666666666666",
+        "did:ethr:ewc:0x7777777777777777777777777777777777777777",
+        "did:ethr:ewc:0x8888888888888888888888888888888888888888",
+        "did:ethr:ewc:0x9999999999999999999999999999999999999999",
+        "did:ethr:ewc:0xaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa"
+      ],
+      "responseTopics": []
+    },
+    "payloadEncryption": false,
+    "createdDate": "2026-06-05T09:39:46.675Z",
+    "updatedDate": "2026-11-19T13:54:46.431Z"
+  },
+  {
+    "fqcn": "measurement.sub",
+    "useAnonymousExtChannel": false,
+    "messageForms": false,
+    "type": "sub",
+    "conditions": {
+      "topics": [
+        {"topicName": "facilityMeasurement", "owner": "integration.apps.intelligent.auth.ewc", "topicId": "6a7ab44205e016161ae6a95f", "schemaType": "JSD7"},
+        {"topicName": "assetMeasurement", "owner": "integration.apps.intelligent.auth.ewc", "topicId": "6a7ab41805e016161ae6a955", "schemaType": "JSD7"}
+      ],
+      "dids": ["did:ethr:ewc:0x7777777777777777777777777777777777777777"],
+      "roles": [],
+      "qualifiedDids": ["did:ethr:ewc:0x7777777777777777777777777777777777777777"],
+      "responseTopics": []
+    },
+    "payloadEncryption": false,
+    "createdDate": "2026-12-01T10:04:29.664Z",
+    "updatedDate": "2026-12-01T15:00:04.278Z"
+  },
+  {
+    "fqcn": "fos.pub",
+    "useAnonymousExtChannel": false,
+    "messageForms": false,
+    "type": "pub",
+    "conditions": {
+      "topics": [
+        {"topicName": "orderEvent", "owner": "integration.apps.intelligent.auth.ewc", "topicId": "6b2262a9ba7a603cd6b2c910", "schemaType": "JSD7"},
+        {"topicName": "tradeEvent", "owner": "integration.apps.intelligent.auth.ewc", "topicId": "6b2262aa160ae01ce2bd86e4", "schemaType": "JSD7"},
+        {"topicName": "marketEvent", "owner": "integration.apps.intelligent.auth.ewc", "topicId": "6b2262ab160ae01ce2bd86e6", "schemaType": "JSD7"},
+        {"topicName": "clearingResultEvent", "owner": "integration.apps.intelligent.auth.ewc", "topicId": "6b2262acba7a603cd6b2c912", "schemaType": "JSD7"},
+        {"topicName": "ordersQueryResponse", "owner": "integration.apps.intelligent.auth.ewc", "topicId": "6a13ea2df074e714abdd1abb", "schemaType": "JSD7"},
+        {"topicName": "tradesQueryResponse", "owner": "integration.apps.intelligent.auth.ewc", "topicId": "6a13ea71f074e714abdd1abf", "schemaType": "JSD7"},
+        {"topicName": "marketsQueryResponse", "owner": "integration.apps.intelligent.auth.ewc", "topicId": "6a86cb3f1eee6444dfd22a08", "schemaType": "JSD7"},
+        {"topicName": "clearingResultsQueryResponse", "owner": "integration.apps.intelligent.auth.ewc", "topicId": "6a86cb3efe7dd416fb2efe03", "schemaType": "JSD7"},
+        {"topicName": "measurementsQueryResponse", "owner": "integration.apps.intelligent.auth.ewc", "topicId": "6a13ea96f074e714abdd1ac3", "schemaType": "JSD7"}
+      ],
+      "dids": ["did:ethr:ewc:0x2222222222222222222222222222222222222222"],
+      "roles": [],
+      "qualifiedDids": ["did:ethr:ewc:0x2222222222222222222222222222222222222222"],
+      "responseTopics": []
+    },
+    "payloadEncryption": false,
+    "createdDate": "2026-12-16T10:06:46.155Z",
+    "updatedDate": "2026-12-16T10:06:46.155Z"
+  },
+  {
+    "fqcn": "fos.sub",
+    "useAnonymousExtChannel": false,
+    "messageForms": false,
+    "type": "sub",
+    "conditions": {
+      "topics": [
+        {"topicName": "newOrdersEvent", "owner": "integration.apps.intelligent.auth.ewc", "topicId": "6b2262ad160ae01ce2bd86e8", "schemaType": "JSD7"},
+        {"topicName": "ordersQuery", "owner": "integration.apps.intelligent.auth.ewc", "topicId": "6a13e8a5f074e714abdd1ab9", "schemaType": "JSD7"},
+        {"topicName": "tradesQuery", "owner": "integration.apps.intelligent.auth.ewc", "topicId": "6a13ea5ef074e714abdd1abd", "schemaType": "JSD7"},
+        {"topicName": "marketsQuery", "owner": "integration.apps.intelligent.auth.ewc", "topicId": "6a86cb381eee6444dfd22a03", "schemaType": "JSD7"},
+        {"topicName": "clearingResultsQuery", "owner": "integration.apps.intelligent.auth.ewc", "topicId": "6a86cb37fe7dd416fb2efdfa", "schemaType": "JSD7"},
+        {"topicName": "measurementsQuery", "owner": "integration.apps.intelligent.auth.ewc", "topicId": "6a13ea85f074e714abdd1ac1", "schemaType": "JSD7"}
+      ],
+      "dids": ["did:ethr:ewc:0x2222222222222222222222222222222222222222"],
+      "roles": [],
+      "qualifiedDids": ["did:ethr:ewc:0x2222222222222222222222222222222222222222"],
+      "responseTopics": []
+    },
+    "payloadEncryption": false,
+    "createdDate": "2026-12-16T10:07:03.800Z",
+    "updatedDate": "2026-12-16T10:07:03.800Z"
+  },
+  {
+    "fqcn": "r2m.pub",
+    "useAnonymousExtChannel": false,
+    "messageForms": false,
+    "type": "pub",
+    "conditions": {
+      "topics": [
+        {"topicName": "orderEvent", "owner": "integration.apps.intelligent.auth.ewc", "topicId": "6b2262a9ba7a603cd6b2c910", "schemaType": "JSD7"},
+        {"topicName": "tradeEvent", "owner": "integration.apps.intelligent.auth.ewc", "topicId": "6b2262aa160ae01ce2bd86e4", "schemaType": "JSD7"},
+        {"topicName": "marketEvent", "owner": "integration.apps.intelligent.auth.ewc", "topicId": "6b2262ab160ae01ce2bd86e6", "schemaType": "JSD7"},
+        {"topicName": "clearingResultEvent", "owner": "integration.apps.intelligent.auth.ewc", "topicId": "6b2262acba7a603cd6b2c912", "schemaType": "JSD7"},
+        {"topicName": "ordersQueryResponse", "owner": "integration.apps.intelligent.auth.ewc", "topicId": "6a13ea2df074e714abdd1abb", "schemaType": "JSD7"},
+        {"topicName": "tradesQueryResponse", "owner": "integration.apps.intelligent.auth.ewc", "topicId": "6a13ea71f074e714abdd1abf", "schemaType": "JSD7"},
+        {"topicName": "marketsQueryResponse", "owner": "integration.apps.intelligent.auth.ewc", "topicId": "6a86cb3f1eee6444dfd22a08", "schemaType": "JSD7"},
+        {"topicName": "clearingResultsQueryResponse", "owner": "integration.apps.intelligent.auth.ewc", "topicId": "6a86cb3efe7dd416fb2efe03", "schemaType": "JSD7"},
+        {"topicName": "measurementsQueryResponse", "owner": "integration.apps.intelligent.auth.ewc", "topicId": "6a13ea96f074e714abdd1ac3", "schemaType": "JSD7"}
+      ],
+      "dids": ["did:ethr:ewc:0x6666666666666666666666666666666666666666"],
+      "roles": [],
+      "qualifiedDids": ["did:ethr:ewc:0x6666666666666666666666666666666666666666"],
+      "responseTopics": []
+    },
+    "payloadEncryption": false,
+    "createdDate": "2026-12-16T10:07:20.487Z",
+    "updatedDate": "2026-12-16T10:07:20.487Z"
+  },
+  {
+    "fqcn": "r2m.sub",
+    "useAnonymousExtChannel": false,
+    "messageForms": false,
+    "type": "sub",
+    "conditions": {
+      "topics": [
+        {"topicName": "ordersQuery", "owner": "integration.apps.intelligent.auth.ewc", "topicId": "6a13e8a5f074e714abdd1ab9", "schemaType": "JSD7"},
+        {"topicName": "tradesQuery", "owner": "integration.apps.intelligent.auth.ewc", "topicId": "6a13ea5ef074e714abdd1abd", "schemaType": "JSD7"},
+        {"topicName": "marketsQuery", "owner": "integration.apps.intelligent.auth.ewc", "topicId": "6a86cb381eee6444dfd22a03", "schemaType": "JSD7"},
+        {"topicName": "clearingResultsQuery", "owner": "integration.apps.intelligent.auth.ewc", "topicId": "6a86cb37fe7dd416fb2efdfa", "schemaType": "JSD7"},
+        {"topicName": "measurementsQuery", "owner": "integration.apps.intelligent.auth.ewc", "topicId": "6a13ea85f074e714abdd1ac1", "schemaType": "JSD7"}
+      ],
+      "dids": ["did:ethr:ewc:0x6666666666666666666666666666666666666666"],
+      "roles": [],
+      "qualifiedDids": ["did:ethr:ewc:0x6666666666666666666666666666666666666666"],
+      "responseTopics": []
+    },
+    "payloadEncryption": false,
+    "createdDate": "2026-12-16T10:07:38.500Z",
+    "updatedDate": "2026-12-16T10:07:38.500Z"
+  },
+  {
+    "fqcn": "hslu.sub",
+    "useAnonymousExtChannel": false,
+    "messageForms": false,
+    "type": "sub",
+    "conditions": {
+      "topics": [
+        {"topicName": "communityEvent", "owner": "integration.apps.intelligent.auth.ewc", "topicId": "6b2262aeba7a603cd6b2c914", "schemaType": "JSD7"},
+        {"topicName": "facilityEvent", "owner": "integration.apps.intelligent.auth.ewc", "topicId": "6b2262ae160ae01ce2bd86ea", "schemaType": "JSD7"},
+        {"topicName": "siteEvent", "owner": "integration.apps.intelligent.auth.ewc", "topicId": "6b2262afba7a603cd6b2c916", "schemaType": "JSD7"},
+        {"topicName": "facilityMeasurement", "owner": "integration.apps.intelligent.auth.ewc", "topicId": "6a7ab44205e016161ae6a95f", "schemaType": "JSD7"}
+      ],
+      "dids": ["did:ethr:ewc:0x7777777777777777777777777777777777777777"],
+      "roles": [],
+      "qualifiedDids": ["did:ethr:ewc:0x7777777777777777777777777777777777777777"],
+      "responseTopics": []
+    },
+    "payloadEncryption": false,
+    "createdDate": "2026-12-16T10:07:50.950Z",
+    "updatedDate": "2026-12-16T10:07:50.950Z"
+  },
+  {
+    "fqcn": "aem.sub",
+    "useAnonymousExtChannel": false,
+    "messageForms": false,
+    "type": "sub",
+    "conditions": {
+      "topics": [
+        {"topicName": "communityEvent", "owner": "integration.apps.intelligent.auth.ewc", "topicId": "6b2262aeba7a603cd6b2c914", "schemaType": "JSD7"},
+        {"topicName": "facilityEvent", "owner": "integration.apps.intelligent.auth.ewc", "topicId": "6b2262ae160ae01ce2bd86ea", "schemaType": "JSD7"},
+        {"topicName": "siteEvent", "owner": "integration.apps.intelligent.auth.ewc", "topicId": "6b2262afba7a603cd6b2c916", "schemaType": "JSD7"},
+        {"topicName": "facilityMeasurement", "owner": "integration.apps.intelligent.auth.ewc", "topicId": "6a7ab44205e016161ae6a95f", "schemaType": "JSD7"}
+      ],
+      "dids": ["did:ethr:ewc:0x5555555555555555555555555555555555555555"],
+      "roles": [],
+      "qualifiedDids": ["did:ethr:ewc:0x5555555555555555555555555555555555555555"],
+      "responseTopics": []
+    },
+    "payloadEncryption": false,
+    "createdDate": "2026-12-16T10:08:02.373Z",
+    "updatedDate": "2026-12-16T10:08:02.373Z"
+  },
+  {
+    "fqcn": "gsy.pub",
+    "useAnonymousExtChannel": false,
+    "messageForms": false,
+    "type": "pub",
+    "conditions": {
+      "topics": [
+        {"topicName": "facilitiesValidate", "owner": "integration.apps.intelligent.auth.ewc", "topicId": "6afeea7d3dafce4ad8b93f4c", "schemaType": "JSD7"},
+        {"topicName": "idsQuery", "owner": "integration.apps.intelligent.auth.ewc", "topicId": "6a685fd9f812057cb2a3ab0a", "schemaType": "JSD7"},
+        {"topicName": "ordersQuery", "owner": "integration.apps.intelligent.auth.ewc", "topicId": "6a13e8a5f074e714abdd1ab9", "schemaType": "JSD7"},
+        {"topicName": "tradesQuery", "owner": "integration.apps.intelligent.auth.ewc", "topicId": "6a13ea5ef074e714abdd1abd", "schemaType": "JSD7"},
+        {"topicName": "measurementsQuery", "owner": "integration.apps.intelligent.auth.ewc", "topicId": "6a13ea85f074e714abdd1ac1", "schemaType": "JSD7"},
+        {"topicName": "communitiesQuery", "owner": "integration.apps.intelligent.auth.ewc", "topicId": "6a8416f01eee6444dfd1ecb6", "schemaType": "JSD7"},
+        {"topicName": "facilitiesQuery", "owner": "integration.apps.intelligent.auth.ewc", "topicId": "6a882ad51eee6444dfd2365c", "schemaType": "JSD7"},
+        {"topicName": "marketsQuery", "owner": "integration.apps.intelligent.auth.ewc", "topicId": "6a86cb381eee6444dfd22a03", "schemaType": "JSD7"},
+        {"topicName": "facilitiesValidateResponse", "owner": "integration.apps.intelligent.auth.ewc", "topicId": "6afeea7e3dafce4ad8b93f6e", "schemaType": "JSD7"},
+        {"topicName": "idsQueryResponse", "owner": "integration.apps.intelligent.auth.ewc", "topicId": "6a6860bb95552023bd54190c", "schemaType": "JSD7"},
+        {"topicName": "ordersQueryResponse", "owner": "integration.apps.intelligent.auth.ewc", "topicId": "6a13ea2df074e714abdd1abb", "schemaType": "JSD7"},
+        {"topicName": "tradesQueryResponse", "owner": "integration.apps.intelligent.auth.ewc", "topicId": "6a13ea71f074e714abdd1abf", "schemaType": "JSD7"},
+        {"topicName": "measurementsQueryResponse", "owner": "integration.apps.intelligent.auth.ewc", "topicId": "6a13ea96f074e714abdd1ac3", "schemaType": "JSD7"},
+        {"topicName": "communitiesQueryResponse", "owner": "integration.apps.intelligent.auth.ewc", "topicId": "6a841723fe7dd416fb2ec5b5", "schemaType": "JSD7"},
+        {"topicName": "facilitiesQueryResponse", "owner": "integration.apps.intelligent.auth.ewc", "topicId": "6a882adb1eee6444dfd23665", "schemaType": "JSD7"},
+        {"topicName": "marketsQueryResponse", "owner": "integration.apps.intelligent.auth.ewc", "topicId": "6a86cb3f1eee6444dfd22a08", "schemaType": "JSD7"}
+      ],
+      "dids": ["did:ethr:ewc:0x3333333333333333333333333333333333333333"],
+      "roles": [],
+      "qualifiedDids": ["did:ethr:ewc:0x3333333333333333333333333333333333333333"],
+      "responseTopics": []
+    },
+    "payloadEncryption": false,
+    "createdDate": "2026-12-16T10:08:46.102Z",
+    "updatedDate": "2026-12-16T10:08:46.102Z"
+  },
+  {
+    "fqcn": "ewag.sub",
+    "useAnonymousExtChannel": false,
+    "messageForms": false,
+    "type": "sub",
+    "conditions": {
+      "topics": [
+        {"topicName": "guaranteesOfOriginQuery", "owner": "integration.apps.intelligent.auth.ewc", "topicId": "6ace2f3ba8789902c9208b24", "schemaType": "JSD7"}
+      ],
+      "dids": ["did:ethr:ewc:0x1111111111111111111111111111111111111111"],
+      "roles": [],
+      "qualifiedDids": ["did:ethr:ewc:0x1111111111111111111111111111111111111111"],
+      "responseTopics": []
+    },
+    "payloadEncryption": false,
+    "createdDate": "2026-12-16T10:09:46.852Z",
+    "updatedDate": "2026-12-16T10:09:46.852Z"
+  }
+]
