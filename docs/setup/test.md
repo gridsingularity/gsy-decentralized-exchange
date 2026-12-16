@@ -209,11 +209,12 @@ docker compose --env-file .env.ewds.local --env-file contracts-output/addresses.
 These certificate API scenarios seed canonical records directly; they do not
 replace the lifecycle matrix. Update affected gateway schemas from
 `schemas/ewds/intelligent/` before EWDS runs. Local schema validation does not
-update the gateway. The retained trade seed script has offline tests:
+update the gateway. The retained trade seed script and the EWDS channel script
+(`scripts/ewds_channels.py`) have offline tests:
 
 ```bash
 docker run --rm -e PYTHONDONTWRITEBYTECODE=1 -v "$PWD":/work:ro -w /work python:3.12-slim \
-  python -m unittest discover -s scripts/tests -v
+  sh -c 'pip install -q -r scripts/requirements.txt && python -m unittest discover -s scripts/tests -v'
 ```
 
 ### Matching Interval
@@ -393,14 +394,15 @@ Event topics:
 
 | Topic | E2E topic |
 |---|---|
-| `trade` | `tradeTest` |
-| `clearingResult` | `clearingResultTest` |
-| `market` | `marketTest` |
+| `tradeEvent` | `tradeEventTest` |
+| `clearingResultEvent` | `clearingResultEventTest` |
+| `marketEvent` | `marketEventTest` |
 | `measurements` | `measurementsTest` |
-| `facility` | `facilityTest` |
-| `site` | `siteTest` |
-| `community` | `communityTest` |
-| `order` | `orderTest` |
+| `facilityEvent` | `facilityEventTest` |
+| `siteEvent` | `siteEventTest` |
+| `communityEvent` | `communityEventTest` |
+| `newOrdersEvent` | `newOrdersEventTest` |
+| `orderEvent` | `orderEventTest` |
 
 The order event scenarios require the community client's subscriber, enabled by
 `EWDS_ENABLE_HANDLER=true`. Feature/scenario counts depend on the selected
@@ -501,10 +503,10 @@ Before running:
 - Redeploy the current contracts with `./scripts/contracts.sh local deploy`
   and use the resulting `contracts-output/addresses.env`. Older deployments
   do not provide the DD-423 fill, expiry and delivery-verification lifecycle.
-- For EWDS, update the existing `order`/`orderTest` topic schema from
-  `schemas/ewds/intelligent/int.order.event.v1.json`. It must accept both
-  `order.event` and `orderStatus.event`; no new topic is required. Ensure
-  the event publish/subscribe channels include that topic.
+- For EWDS, order submissions use `newOrdersEventTest` and status
+  notifications `orderEventTest`. Both follow
+  `schemas/ewds/intelligent/int.order.event.v1.json`, and
+  `scripts/ewds_channels.py --test-channels` puts them on the test pair.
 - Keep the normal local E2E role grants: the default test wallet creates an
   isolated market for cancellation without changing the orchestrator's markets.
 

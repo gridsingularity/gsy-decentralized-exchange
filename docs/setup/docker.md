@@ -185,6 +185,58 @@ Useful runtime overrides:
   non-empty reply after receiving an empty reply with the same request ID.
 - `EWDS_RATE_LIMIT_BACKOFF_MS` / `EWDS_RATE_LIMIT_MAX_BACKOFF_MS`
 
+### Per-Partner Channels from the Sheet
+
+`scripts/ewds_channels.py` creates one channel pair per partner, restricted to
+the partner's DID. The "GSY" tab of the shared *EWDS CGW Channel
+Configurations* workbook defines the channels, one row per topic with its
+version; a row without a Namespace continues the channel above it. The repo
+holds a copy of only that tab, `scripts/ewds_channels.xlsx`.
+
+The script reads the partners' DIDs from `scripts/ewds_dids.json`, which is
+in `.gitignore` so that DIDs never enter this public repo. Create it once from
+the "DID Assignments" tab of the shared workbook, and update it when a partner
+or a DID changes. It maps each partner name, as the GSY tab's Restrictions
+write it, to its DID and alternate DID. The names become address book
+contacts (below), which the gateway accepts with 3 to 255 characters:
+
+```json
+{
+  "TUM": ["did:ethr:ewc:0x…"],
+  "HSLU": ["did:ethr:ewc:0x…"],
+  "GREENVOLT": ["did:ethr:ewc:0x…"]
+}
+```
+
+```bash
+pip install -r scripts/requirements.txt
+python3 scripts/ewds_channels.py --show       # channel table, needs no DIDs
+python3 scripts/ewds_channels.py --dry-run    # what a run would change
+python3 scripts/ewds_channels.py              # create topics, create or update channels
+```
+
+A run also names each DID of `scripts/ewds_dids.json` after its partner in the
+gateway's address book (`/api/v2/contacts`), which the gateway UI shows. It
+adds missing contacts and renames others, such as `FOS` to `TUM`. Contacts of
+other DIDs stay, and nothing is deleted.
+
+- The script lints the sheet and the DIDs first and changes nothing on any
+  error.
+- It writes a channel only if its settings differ, and skips channels without
+  topics in the sheet.
+- `--test-channels` adds the GSY-only e2e pair `gsy.test.pub` / `gsy.test.sub`.
+- `--channel FQCN` limits a run to some channels.
+- `BASE_URL`, `EWDS_TOPIC_OWNER`, `MAX_ATTEMPTS` and `CHANNEL_PAUSE_SECS`
+  configure it; see `--help`.
+
+When the GSY tab changes, copy its rows into `scripts/ewds_channels.xlsx`. The
+repo copy must hold no other tab of the shared workbook, and no DIDs.
+
+The script never deletes a channel. The services still use the six
+`gsy.intelligent.*` channels above, which
+`scripts/ewds_channel_topic_handler.sh` maintains. Delete them on the gateway
+once the services and partners have switched.
+
 ### EWDS Smoke Test
 
 Validate the gateway before starting the GSY services.
