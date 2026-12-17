@@ -53,6 +53,25 @@ fn assert_books(prepared: PreparedOrders, expected: Vec<(u8, u64)>) {
 }
 
 #[tokio::test]
+async fn a_market_closing_during_storage_reads_is_excluded_from_the_batch() {
+    let mut prepared = prepare_market_orders(books()).await.unwrap();
+    let markets = HashMap::from([10, 20].map(|market| {
+        (
+            entity_id(market),
+            TrackedMarket {
+                matching_algorithm: MatchingAlgorithm::PayAsBid,
+                opening_time: 0,
+                closing_time: u64::from(market),
+                checked_until: 0,
+            },
+        )
+    }));
+    let due_markets = prepared.retain_open_markets(markets.keys().cloned().collect(), &markets, 10);
+    assert_eq!(due_markets, HashSet::from([entity_id(20)]));
+    assert_books(prepared, vec![(20, 100)]);
+}
+
+#[tokio::test]
 async fn valid_listener_orders_remain_matchable() {
     assert_books(
         prepare_market_orders(books()).await.unwrap(),
@@ -162,8 +181,14 @@ async fn http_failure_is_not_treated_as_an_empty_order_book() {
         let _ = stream.read(&mut [0; 4096]).unwrap();
         stream.write_all(b"HTTP/1.1 500 Internal Server Error\r\nContent-Length: 2\r\nConnection: close\r\n\r\n[]").unwrap();
     });
+    let offchain_storage_client = OffchainStorageClient::new(
+        primitives::offchain_storage::OffchainStorageTransport::Http,
+        url.clone(),
+        "EWDS_MATCHING_ENGINE_CLIENT_ID",
+        "gsymatchingengine",
+    );
     assert!(
-        fetch_open_orders_from_orderbook_service(&offchain_storage_client(), url)
+        fetch_open_orders_from_orderbook_service(&offchain_storage_client, url)
             .await
             .is_err()
     );

@@ -145,22 +145,14 @@ async fn mine_empty_blocks(world: &MyWorld, count: usize) {
     }
 }
 
-/// Seconds between two clearings of a spot market, when the stack runs
-/// pay-as-clear. The matching engine then clears on this schedule and not on
-/// block boundaries.
+/// Seconds between two clearings of a pay-as-clear Spot market. The matching
+/// engine clears the pay-as-clear markets on this schedule and not on block
+/// boundaries.
 ///
 /// The spot markets open on the quarter hours, so with an interval that
 /// divides the market window and the quarter hour, every multiple of the
 /// interval is a clearing time of every open market.
-fn pay_as_clear_clearing_interval() -> Option<u64> {
-    let matching_algorithm = env::var("MATCHING_ALGORITHM")
-        .ok()
-        .and_then(|value| value.parse::<MatchingAlgorithm>().ok())
-        .unwrap_or_default();
-    if !matches!(matching_algorithm, MatchingAlgorithm::PayAsClear) {
-        return None;
-    }
-
+fn pay_as_clear_clearing_interval() -> u64 {
     let schedule = ClearingSchedule::from_env().expect("Invalid clearing schedule");
     let window_seconds = ((GLOBAL_CONSTANTS.spot_market_close_offset_min
         - GLOBAL_CONSTANTS.spot_market_open_offset_min)
@@ -174,7 +166,7 @@ fn pay_as_clear_clearing_interval() -> Option<u64> {
         schedule.clearings_per_market,
         window_seconds
     );
-    Some(interval)
+    interval
 }
 
 /// Seconds the matching engine gets to clear and submit matches after a clearing time.
@@ -182,18 +174,19 @@ const CLEARING_MARGIN_SECONDS: u64 = 5;
 /// Seconds one order needs to reach the off-chain storage.
 const ORDER_SUBMISSION_SECONDS: u64 = 3;
 
-async fn wait_for_next_clearing(interval: u64) {
-    let now = current_unix_time();
-    let wait = interval - now % interval + CLEARING_MARGIN_SECONDS;
+async fn wait_for_next_clearing() {
+    let interval = pay_as_clear_clearing_interval();
+    let wait = interval - current_unix_time() % interval + CLEARING_MARGIN_SECONDS;
     info!("Waiting {} s for the next pay-as-clear clearing", wait);
     sleep(Duration::from_secs(wait)).await;
 }
 
-/// Triggers a matching run: mines up to the next matching block for
-/// pay-as-bid, waits for the next clearing time for pay-as-clear.
+/// Triggers a matching run of the scenario's markets: mines up to the next
+/// matching block for pay-as-bid, waits for the next clearing time for
+/// pay-as-clear.
 pub(crate) async fn mine_until_matching_block(world: &MyWorld, max_blocks: usize) {
-    if let Some(interval) = pay_as_clear_clearing_interval() {
-        wait_for_next_clearing(interval).await;
+    if world.matching_algorithm == MatchingAlgorithm::PayAsClear {
+        wait_for_next_clearing().await;
         return;
     }
 
@@ -220,28 +213,32 @@ pub(crate) async fn mine_until_matching_block(world: &MyWorld, max_blocks: usize
     );
 }
 
-/// Makes sure that an order book of `required_blocks` orders (one block each)
-/// can be submitted before the next matching run.
-pub(crate) async fn align_to_matching_window(world: &MyWorld, required_blocks: u64) {
-    if let Some(interval) = pay_as_clear_clearing_interval() {
-        let required_seconds = required_blocks * ORDER_SUBMISSION_SECONDS;
+/// Makes sure that `order_count` orders (one block each) can be submitted
+/// before the next matching run of the scenario's markets, so that one run
+/// sees all of them.
+pub(crate) async fn align_to_matching_window(world: &MyWorld, order_count: u64) {
+    if world.matching_algorithm == MatchingAlgorithm::PayAsClear {
+        let interval = pay_as_clear_clearing_interval();
+        let required_seconds = order_count * ORDER_SUBMISSION_SECONDS;
+        // After waiting for a clearing, the next one is the interval minus the
+        // margin away.
         assert!(
-            required_seconds < interval,
+            required_seconds + CLEARING_MARGIN_SECONDS < interval,
             "A {}-order submission cannot fit in a {} s clearing interval",
-            required_blocks,
+            order_count,
             interval
         );
         if interval - current_unix_time() % interval <= required_seconds {
-            wait_for_next_clearing(interval).await;
+            wait_for_next_clearing().await;
         }
         return;
     }
 
     let matching_block_interval = matching_block_interval();
     assert!(
-        required_blocks < matching_block_interval,
+        order_count < matching_block_interval,
         "A {}-block order submission cannot fit in a {}-block matching interval",
-        required_blocks,
+        order_count,
         matching_block_interval
     );
 
@@ -253,7 +250,7 @@ pub(crate) async fn align_to_matching_window(world: &MyWorld, required_blocks: u
         .as_u64();
     let blocks_until_trigger = matching_block_interval - (latest_block % matching_block_interval);
 
-    if blocks_until_trigger <= required_blocks {
+    if blocks_until_trigger <= order_count {
         info!(
             "Only {} blocks remain in the current matching interval; advancing to the next boundary",
             blocks_until_trigger
@@ -854,8 +851,7 @@ async fn submit_offer(world: &mut MyWorld, user_name: String) {
     .await
     .expect("Failed to publish offer order");
 
-    // Matching runs on block boundaries. Fast-forward local Anvil after both
-    // orders are present in the registry.
+    // Trigger matching after both orders are present in the registry.
     mine_until_matching_block(world, matching_block_interval() as usize + 1).await;
 }
 
@@ -939,8 +935,9 @@ async fn submit_pay_as_clear_order_book(world: &mut MyWorld) {
 
 #[when(expr = "the pay-as-clear order book with {string} is submitted")]
 async fn submit_pay_as_clear_order_book_with(world: &mut MyWorld, book: String) {
-    // A uniform-price auction must observe the complete book in one interval.
-    align_to_matching_window(world, 8).await;
+    // A uniform-price auction must observe the complete book (up to six
+    // orders) in one clearing.
+    align_to_matching_window(world, 6).await;
     world.pay_as_clear_scenario = Some(place_standard_pay_as_clear_order_book(world, &book).await);
 
     mine_until_matching_block(world, matching_block_interval() as usize + 1).await;
@@ -994,8 +991,8 @@ async fn place_standard_pay_as_clear_order_book(world: &MyWorld, book: &str) -> 
 
 #[when("a preferred bilateral pair and standard pay-as-clear order book are submitted")]
 async fn submit_combined_pay_as_clear_order_book(world: &mut MyWorld) {
-    // Submit both pricing paths before reaching the same clearing boundary.
-    align_to_matching_window(world, 12).await;
+    // Submit both pricing paths (eight orders) before the same clearing.
+    align_to_matching_window(world, 8).await;
 
     let preferred_bid_requirements = DbRequirements {
         trading_partner_id: Some("bob".to_string()),
@@ -1689,10 +1686,9 @@ async fn verify_preference_policy_pair(
         "preferred" => 1,
         _ => panic!("Unknown expected match type: {match_type}"),
     };
-    let algorithm = env::var("MATCHING_ALGORITHM").unwrap_or_else(|_| "pay_as_bid".into());
-    let expected_price = match algorithm.parse::<primitives::MatchingAlgorithm>().unwrap() {
-        primitives::MatchingAlgorithm::PayAsBid => pay_as_bid,
-        primitives::MatchingAlgorithm::PayAsClear => {
+    let expected_price = match world.matching_algorithm {
+        MatchingAlgorithm::PayAsBid => pay_as_bid,
+        MatchingAlgorithm::PayAsClear => {
             match env::var("PAY_AS_CLEAR_PRICING").unwrap_or_else(|_| "max_offer".into())
                 .trim().to_ascii_lowercase().as_str() {
                 "max_offer" => max_offer,
