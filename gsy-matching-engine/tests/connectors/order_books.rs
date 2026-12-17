@@ -1,7 +1,7 @@
 use super::*;
 use primitives::utils::epoch_to_datetime;
 
-fn order(id: u8, market: u8, slot: u64, side: OrderEnum) -> EwdsOrderDto {
+pub(super) fn order(id: u8, market: u8, slot: u64, side: OrderEnum) -> EwdsOrderDto {
     EwdsOrderDto::from(DbOrderSchema {
         order_id: entity_id(id),
         created_by: format!("owner-{id}"),
@@ -53,6 +53,25 @@ fn assert_books(prepared: PreparedOrders, expected: Vec<(u8, u64)>) {
 }
 
 #[tokio::test]
+async fn a_market_closing_during_storage_reads_is_excluded_from_the_batch() {
+    let mut prepared = prepare_market_orders(books()).await.unwrap();
+    let markets = HashMap::from([10, 20].map(|market| {
+        (
+            entity_id(market),
+            TrackedMarket {
+                matching_algorithm: MatchingAlgorithm::PayAsBid,
+                opening_time: 0,
+                closing_time: u64::from(market),
+                checked_until: 0,
+            },
+        )
+    }));
+    let due_markets = prepared.retain_open_markets(markets.keys().cloned().collect(), &markets, 10);
+    assert_eq!(due_markets, HashSet::from([entity_id(20)]));
+    assert_books(prepared, vec![(20, 100)]);
+}
+
+#[tokio::test]
 async fn valid_listener_orders_remain_matchable() {
     assert_books(
         prepare_market_orders(books()).await.unwrap(),
@@ -79,7 +98,7 @@ async fn discovery_does_not_clear_new_orders_for_a_round_before_placement() {
         offer.updated_at = first_placement.map(|s| epoch_to_datetime(s).unwrap().to_rfc3339());
         let book = prepare_market_orders(vec![bid, offer]).await.unwrap();
         let id = entity_id(10);
-        let cursor = new_market_cursors(&book, &HashMap::new(), 118, 129)[id.as_str()];
+        let cursor = market_cursors(&book, 118, 129)[id.as_str()];
         assert_eq!(schedule.is_clearing_due(90, 180, cursor, 129), due_at_discovery);
         assert!(schedule.is_clearing_due(90, 180, cursor, 150));
     }
