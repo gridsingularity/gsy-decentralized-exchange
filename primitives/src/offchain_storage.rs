@@ -20,6 +20,7 @@ use serde::de::DeserializeOwned;
 use serde::Deserialize;
 use std::collections::HashMap;
 use std::env;
+use std::sync::OnceLock;
 use tracing::info;
 
 /// EWDS gateway response timeout used for every capability on this client.
@@ -57,6 +58,9 @@ pub struct OffchainStorageClient {
     http_client: Client,
     consumer_client_id_env: String,
     consumer_client_id_default: String,
+    /// Created on first use, so the gateway's channels are read once per storage client and an
+    /// HTTP client never reads the EWDS configuration.
+    ewds_client: OnceLock<EwdsClient>,
 }
 
 impl OffchainStorageClient {
@@ -72,6 +76,7 @@ impl OffchainStorageClient {
             http_client: Client::new(),
             consumer_client_id_env: consumer_client_id_env.into(),
             consumer_client_id_default: consumer_client_id_default.into(),
+            ewds_client: OnceLock::new(),
         }
     }
 
@@ -85,12 +90,16 @@ impl OffchainStorageClient {
         )
     }
 
-    fn ewds_client(&self) -> EwdsClient {
-        EwdsClient::from_env(
-            self.consumer_client_id_env.as_str(),
-            self.consumer_client_id_default.as_str(),
-            EWDS_TIMEOUT_MS,
-        )
+    /// The client the off-chain storage is queried with over EWDS. Keep the storage client for as
+    /// long as the service runs: every new one reads the gateway's channels again.
+    pub fn ewds_client(&self) -> &EwdsClient {
+        self.ewds_client.get_or_init(|| {
+            EwdsClient::from_env(
+                self.consumer_client_id_env.as_str(),
+                self.consumer_client_id_default.as_str(),
+                EWDS_TIMEOUT_MS,
+            )
+        })
     }
 
     fn endpoint_url(&self, path: &str) -> String {

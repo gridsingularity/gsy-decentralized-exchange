@@ -154,6 +154,7 @@ async fn missing_actor_and_partner_survive_restart_without_blocking_unrelated_in
         &app.db_wrapper,
         &config.ewds_client(),
         &config,
+        "gsy.pub",
         primitives::ewds::dto::EwdsRequestEnvelope {
             request_id: "pending-book".into(),
             operation: primitives::ewds::EwdsOperation::OrdersQuery,

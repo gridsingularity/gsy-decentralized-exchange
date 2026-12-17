@@ -21,6 +21,7 @@ async fn query_measurements_via_ewds(app: &crate::helpers::TestApp, payload: Val
         &app.db_wrapper,
         &config.ewds_client(),
         &config,
+        "gsy.pub",
         EwdsRequestEnvelope {
             request_id: "profile-filter".into(),
             operation: EwdsOperation::MeasurementsQuery,

@@ -9,7 +9,7 @@ use primitives::db_api_schema::orders::{
 };
 use primitives::db_api_schema::trades::ClearingStatus;
 use primitives::ewds::dto::{order_status_from_ewds, EwdsOrderDto};
-use primitives::ewds::{EwdsClient, EwdsOperation};
+use primitives::ewds::EwdsOperation;
 use primitives::matching::{current_unix_time, matching_block_interval, ClearingSchedule};
 use primitives::offchain_storage::OffchainStorageClient;
 use primitives::utils::{
@@ -255,7 +255,12 @@ pub async fn evm_subscribe(
         // market is known before it is matched.
         if now >= next_discovery || new_block_bucket {
             next_discovery = now + MARKET_DISCOVERY_INTERVAL_SECONDS;
-            match fetch_open_orders_from_orderbook_service(orderbook_url.clone()).await {
+            match fetch_open_orders_from_orderbook_service(
+                offchain_storage_client,
+                orderbook_url.clone(),
+            )
+            .await
+            {
                 Ok(orders) => {
                     // The first orders of a new market arrived after the
                     // previous discovery, so its clearing times since then
@@ -295,7 +300,13 @@ pub async fn evm_subscribe(
         if !due_markets.is_empty() {
             let prepared_orders = match prepared_orders {
                 Some(orders) => Ok(orders),
-                None => fetch_open_orders_from_orderbook_service(orderbook_url.clone()).await,
+                None => {
+                    fetch_open_orders_from_orderbook_service(
+                        offchain_storage_client,
+                        orderbook_url.clone(),
+                    )
+                    .await
+                }
             };
             match prepared_orders {
                 Ok(mut orders) => {
@@ -660,13 +671,18 @@ async fn prepare_market_orders(body: Vec<EwdsOrderDto>) -> Result<PreparedOrders
     })
 }
 
-async fn fetch_open_orders_from_orderbook_service(url: String) -> Result<PreparedOrders, Error> {
+/// Reads the open orders over EWDS with the EWDS client of `offchain_storage_client` when
+/// `OFFCHAIN_STORAGE_TRANSPORT=ewds`, and from `url` otherwise.
+async fn fetch_open_orders_from_orderbook_service(
+    offchain_storage_client: &OffchainStorageClient,
+    url: String,
+) -> Result<PreparedOrders, Error> {
     if env::var("OFFCHAIN_STORAGE_TRANSPORT")
         .map(|value| value.eq_ignore_ascii_case("ewds"))
         .unwrap_or(false)
     {
         info!("Fetching orders via EWDS transport");
-        return fetch_open_orders_via_ewds(url).await;
+        return fetch_open_orders_via_ewds(offchain_storage_client, url).await;
     }
 
     let res = reqwest::get(url).await?.error_for_status()?;
@@ -678,19 +694,14 @@ async fn fetch_open_orders_from_orderbook_service(url: String) -> Result<Prepare
     fetch_market_orders(body).await
 }
 
-async fn fetch_open_orders_via_ewds(fallback_url: String) -> Result<PreparedOrders, Error> {
-    fetch_open_orders_via_ewds_query(fallback_url).await
-}
-
-async fn fetch_open_orders_via_ewds_query(fallback_url: String) -> Result<PreparedOrders, Error> {
+async fn fetch_open_orders_via_ewds(
+    offchain_storage_client: &OffchainStorageClient,
+    fallback_url: String,
+) -> Result<PreparedOrders, Error> {
     let query_payload = parse_query_params_from_url(&fallback_url);
     info!("Publishing EWDS orders.query request");
-    let ewds_client = EwdsClient::from_env(
-        "EWDS_MATCHING_ENGINE_CLIENT_ID",
-        "gsymatchingengine",
-        60_000,
-    );
-    let orders: Vec<EwdsOrderDto> = ewds_client
+    let orders: Vec<EwdsOrderDto> = offchain_storage_client
+        .ewds_client()
         .query(EwdsOperation::OrdersQuery, query_payload)
         .await?
         .into_iter()

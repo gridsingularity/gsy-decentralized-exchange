@@ -33,12 +33,23 @@ fn timeslot_window(timeslot: u64, market_duration: u64) -> Result<(u64, u64)> {
     Ok((start_time, end_time))
 }
 
+/// The client of the off-chain storage at `offchain_url`. Keep it for as long as the engine runs:
+/// over EWDS, every new client reads the gateway's channels again.
+pub fn offchain_storage_client(offchain_url: &str) -> OffchainStorageClient {
+    OffchainStorageClient::new(
+        OffchainStorageTransport::from_env(),
+        offchain_url,
+        "EWDS_EXECUTION_ENGINE_CLIENT_ID",
+        "gsyexecutionengine",
+    )
+}
+
 /// Higher-level function that does the repeated/polling logic
 /// 1) fetch trades/measurements
 /// 2) calculate verdicts for trades with available measurements
 /// 3) atomically record penalties and verification on-chain
 pub async fn run_execution_cycle(
-    offchain_url: &str,
+    offchain_storage_client: &OffchainStorageClient,
     evm_node_url: &str,
     trade_matching_address: &str,
     execution_engine_private_key: &str,
@@ -47,7 +58,7 @@ pub async fn run_execution_cycle(
     penalty_policy: PenaltyPolicy,
 ) -> Result<usize> {
     let (processed, _, all_measured) = run_cycle(
-        offchain_url,
+        offchain_storage_client,
         evm_node_url,
         trade_matching_address,
         execution_engine_private_key,
@@ -67,7 +78,7 @@ pub async fn run_execution_cycle(
 /// because the slot is no longer selected. Returns whether every pending trade of
 /// the slot is now verified on-chain, so the caller knows when to stop retrying.
 pub async fn finalize_timeslot(
-    offchain_url: &str,
+    offchain_storage_client: &OffchainStorageClient,
     evm_node_url: &str,
     trade_matching_address: &str,
     execution_engine_private_key: &str,
@@ -76,7 +87,7 @@ pub async fn finalize_timeslot(
 ) -> Result<bool> {
     // Only this slot has expired: never widen the window to a multi-slot market duration.
     let (processed, pending_count, _) = run_cycle(
-        offchain_url,
+        offchain_storage_client,
         evm_node_url,
         trade_matching_address,
         execution_engine_private_key,
@@ -92,7 +103,7 @@ pub async fn finalize_timeslot(
 /// Returns (trades processed on-chain, trades pending verification, all pending trades had a verdict).
 #[allow(clippy::too_many_arguments)]
 async fn run_cycle(
-    offchain_url: &str,
+    offchain_storage_client: &OffchainStorageClient,
     evm_node_url: &str,
     trade_matching_address: &str,
     execution_engine_private_key: &str,
@@ -101,13 +112,6 @@ async fn run_cycle(
     penalty_policy: PenaltyPolicy,
     grace_period_over: bool,
 ) -> Result<(usize, usize, bool)> {
-    let offchain_storage_client = OffchainStorageClient::new(
-        OffchainStorageTransport::from_env(),
-        offchain_url,
-        "EWDS_EXECUTION_ENGINE_CLIENT_ID",
-        "gsyexecutionengine",
-    );
-
     // 1) fetch trades/measurements
     let (start_time, end_time) = timeslot_window(timeslot, market_duration)?;
     let window = epoch_to_datetime(start_time)?..epoch_to_datetime(end_time)?;

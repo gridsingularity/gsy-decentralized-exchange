@@ -207,11 +207,12 @@ docker compose --env-file .env.ewds.local --env-file contracts-output/addresses.
 These certificate API scenarios seed canonical records directly; they do not
 replace the lifecycle matrix. Update affected gateway schemas from
 `schemas/ewds/intelligent/` before EWDS runs. Local schema validation does not
-update the gateway. The retained trade seed script has offline tests:
+update the gateway. The retained trade seed script and the EWDS channel script
+(`scripts/ewds_channels.py`) have offline tests:
 
 ```bash
 docker run --rm -e PYTHONDONTWRITEBYTECODE=1 -v "$PWD":/work:ro -w /work python:3.12-slim \
-  python -m unittest discover -s scripts/tests -v
+  sh -c 'pip install -q -r scripts/requirements.txt && python -m unittest discover -s scripts/tests -v'
 ```
 
 ### Matching Interval
@@ -357,12 +358,19 @@ docker compose --env-file .env.ewds.local \
 
 This run covers both algorithms, like the HTTP run.
 
-Configure the channels and topics from
-`scripts/ewds_channel_topic_handler.sh` before running the EWDS matrix:
+Create the e2e channel pair before running the EWDS matrix (see
+[Per-Partner Channels from the Sheet](docker.md#per-partner-channels-from-the-sheet)
+for `scripts/ewds_dids.json`):
 
-- `gsy.intelligent.requests.pub` / `gsy.intelligent.requests.sub`
-- `gsy.intelligent.responses.pub` / `gsy.intelligent.responses.sub`
-- `gsy.intelligent.events.pub` / `gsy.intelligent.events.sub`
+```bash
+python3 scripts/ewds_channels.py --test-channels --channel gsy.test.pub --channel gsy.test.sub
+```
+
+`gsy.test.pub` / `gsy.test.sub` are restricted to GSY's own DID and carry the
+test variant of every topic below. On them, the e2e runner stands in for TUM,
+R2M and the pilots. The services find the pair by the test topic names that the
+e2e compose file configures. All test topics share one sub channel, so it is
+polled every second.
 
 Request/response topic pairs (including the E2E variants):
 
@@ -383,14 +391,15 @@ Event topics:
 
 | Topic | E2E topic |
 |---|---|
-| `trade` | `tradeTest` |
-| `clearingResult` | `clearingResultTest` |
-| `market` | `marketTest` |
+| `tradeEvent` | `tradeEventTest` |
+| `clearingResultEvent` | `clearingResultEventTest` |
+| `marketEvent` | `marketEventTest` |
 | `measurements` | `measurementsTest` |
-| `facility` | `facilityTest` |
-| `site` | `siteTest` |
-| `community` | `communityTest` |
-| `order` | `orderTest` |
+| `facilityEvent` | `facilityEventTest` |
+| `siteEvent` | `siteEventTest` |
+| `communityEvent` | `communityEventTest` |
+| `newOrdersEvent` | `newOrdersEventTest` |
+| `orderEvent` | `orderEventTest` |
 
 The order event scenarios require the community client's subscriber, enabled by
 `EWDS_ENABLE_HANDLER=true`. Feature/scenario counts depend on the selected
@@ -403,8 +412,7 @@ runs its EWDS subscriber. Both paths derive actor hashes locally with the shared
 `ACTOR_ID_HASH_KEY`, without forward ID-service requests. Custom HTTP orders also
 check preferred-owner registration and use UUIDv4 bytes for generated order IDs.
 The runner uses `EWDS_E2E_COMMUNITY_CLIENT_ID` (default `gsye2ecommunityclient`) for
-community-client EWDS queries, separately from the live subscriber's consumer ID; the
-local gateway must accept that client ID on the response channels.
+community-client EWDS queries, separately from the live subscriber's consumer ID.
 
 Between scenarios, the runner clears collection contents without dropping unique
 indexes. Delivery verification requires measurements from both the buyer's and
@@ -424,7 +432,6 @@ the asynchronous DDHub broker path:
 EWDS_RESPONSE_TIMEOUT_MS=60000
 EWDS_RESPONSE_POLL_INTERVAL_MS=1000
 EWDS_EMPTY_RESPONSE_GRACE_MS=10000
-EWDS_HANDLER_POLL_INTERVAL_MS=1000
 EWDS_HANDLER_BATCH_SIZE=100
 EWDS_RATE_LIMIT_BACKOFF_MS=2000
 EWDS_RATE_LIMIT_MAX_BACKOFF_MS=30000
@@ -452,7 +459,6 @@ Important EWDS variables for test runs:
 - `EWDS_RESPONSE_TIMEOUT_MS`
 - `EWDS_RESPONSE_POLL_INTERVAL_MS`
 - `EWDS_EMPTY_RESPONSE_GRACE_MS`
-- `EWDS_HANDLER_POLL_INTERVAL_MS`
 - `EWDS_HANDLER_BATCH_SIZE`
 - `EWDS_RATE_LIMIT_BACKOFF_MS`
 - `EWDS_RATE_LIMIT_MAX_BACKOFF_MS`
@@ -460,7 +466,7 @@ Important EWDS variables for test runs:
 - `EWDS_E2E_COMMUNITY_CLIENT_ID` (default `gsye2ecommunityclient`): the runner's community-client queries
 - `EWDS_COMMUNITY_CLIENT_ID`
 - `EWDS_EVENT_BATCH_SIZE`
-- `EWDS_EVENT_POLL_INTERVAL_MS` (default 1000)
+- `EWDS_POLL_INTERVALS`: not needed for e2e, since the test pair is polled every second
 - `EWDS_EVENT_HANDLE_ATTEMPTS` / `EWDS_EVENT_RETRY_DELAY_MS`
 - `EWDS_GATEWAY_PLATFORM` (set `linux/amd64` on Apple Silicon when using current EWDS images)
 
@@ -491,10 +497,10 @@ Before running:
 - Redeploy the current contracts with `./scripts/contracts.sh local deploy`
   and use the resulting `contracts-output/addresses.env`. Older deployments
   do not provide the DD-423 fill, expiry and delivery-verification lifecycle.
-- For EWDS, update the existing `order`/`orderTest` topic schema from
-  `schemas/ewds/intelligent/int.order.event.v1.json`. It must accept both
-  `order.event` and `orderStatus.event`; no new topic is required. Ensure
-  the event publish/subscribe channels include that topic.
+- For EWDS, order submissions use `newOrdersEventTest` and status
+  notifications `orderEventTest`. Both follow
+  `schemas/ewds/intelligent/int.order.event.v1.json`, and
+  `scripts/ewds_channels.py --test-channels` puts them on the test pair.
 - Keep the normal local E2E role grants: the default test wallet creates an
   isolated market for cancellation without changing the orchestrator's markets.
 

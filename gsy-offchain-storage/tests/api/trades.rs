@@ -77,6 +77,7 @@ async fn imports_normalize_entity_ids_and_preserve_offchain_parties_for_queries_
             &app.db_wrapper,
             &config.ewds_client(),
             &config,
+            "gsy.pub",
             primitives::ewds::dto::EwdsRequestEnvelope {
                 request_id: "mixed-trade".into(),
                 operation: primitives::ewds::EwdsOperation::TradesQuery,

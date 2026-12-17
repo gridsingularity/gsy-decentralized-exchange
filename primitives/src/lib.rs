@@ -1,5 +1,5 @@
-pub mod db_api_schema;
 pub mod actor_ids;
+pub mod db_api_schema;
 
 pub mod certificates;
 pub mod constants;

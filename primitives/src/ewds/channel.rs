@@ -3,7 +3,8 @@
 //! The gateway returns the messages of every topic attached to a channel, and a poll
 //! acknowledges all of them for its `clientId`. So exactly one [`EwdsChannelPoller`] per
 //! service and channel reads the channel, and hands every message to the receiver registered
-//! for its topic.
+//! for its topic. The channel is polled at the shortest interval of its topics: a topic that
+//! shares a channel with a faster one arrives sooner, at no extra cost.
 
 use super::dto::{EwdsEventEnvelope, EwdsInboundMessage, EwdsRequestEnvelope};
 use super::{
@@ -32,9 +33,13 @@ pub struct EwdsChannelPollerConfig {
     pub topic_owner: String,
     /// How many messages one poll fetches at most, over all topics of the channel.
     pub batch_size: u32,
-    /// The pause between two polls. A poll that returns a full batch is followed at once.
-    pub poll_interval_ms: u64,
+    /// The pause between two polls, in place of the intervals of the routes. `None` polls at the
+    /// shortest interval of the routes. A poll that returns a full batch is followed at once.
+    pub poll_interval: Option<Duration>,
 }
+
+/// The pause between two polls of a poller that neither has a fixed interval nor any route.
+const DEFAULT_POLL_INTERVAL: Duration = Duration::from_secs(1);
 
 /// What [`EwdsChannelPoller::dispatch`] did with a message.
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -49,6 +54,8 @@ pub struct EwdsChannelPoller {
     client: reqwest::Client,
     config: EwdsChannelPollerConfig,
     routes: HashMap<String, UnboundedSender<EwdsInboundMessage>>,
+    /// The shortest interval of the routes.
+    route_interval: Option<Duration>,
     fallback_router: Option<EwdsFallbackRouter>,
 }
 
@@ -58,15 +65,24 @@ impl EwdsChannelPoller {
             client: reqwest::Client::new(),
             config,
             routes: HashMap::new(),
+            route_interval: None,
             fallback_router: None,
         }
     }
 
-    /// Registers `topic_name` and returns the queue its messages arrive on, in channel order.
-    /// The queue is unbounded, so a topic whose consumer waits for a retry never stalls the
-    /// poller or the other topics.
-    pub fn route(&mut self, topic_name: &str) -> UnboundedReceiver<EwdsInboundMessage> {
+    /// Registers `topic_name`, which has to be read at least every `interval`, and returns the
+    /// queue its messages arrive on, in channel order. The queue is unbounded, so a topic whose
+    /// consumer waits for a retry never stalls the poller or the other topics.
+    pub fn route(
+        &mut self,
+        topic_name: &str,
+        interval: Duration,
+    ) -> UnboundedReceiver<EwdsInboundMessage> {
         let (sender, receiver) = unbounded_channel();
+        self.route_interval = Some(
+            self.route_interval
+                .map_or(interval, |shortest| shortest.min(interval)),
+        );
         if self.routes.insert(topic_name.to_string(), sender).is_some() {
             warn!(
                 "EWDS topic '{}' on channel '{}' was routed twice; only the last route receives it",
@@ -74,6 +90,15 @@ impl EwdsChannelPoller {
             );
         }
         receiver
+    }
+
+    /// The pause between two polls: the fixed one of the config, otherwise the shortest
+    /// interval of the routes.
+    pub fn poll_interval(&self) -> Duration {
+        self.config
+            .poll_interval
+            .or(self.route_interval)
+            .unwrap_or(DEFAULT_POLL_INTERVAL)
     }
 
     /// Sets how messages without a `topicName` are routed.
@@ -84,6 +109,7 @@ impl EwdsChannelPoller {
 
     /// Polls the channel and dispatches its messages until every route's receiver is dropped.
     pub async fn run(self) {
+        let poll_interval_ms = u64::try_from(self.poll_interval().as_millis()).unwrap_or(u64::MAX);
         let mut rate_limit_attempt = 0u32;
 
         loop {
@@ -108,13 +134,9 @@ impl EwdsChannelPoller {
                 return;
             }
 
-            let delay_ms = next_poll_delay_ms(
-                &result,
-                self.config.poll_interval_ms,
-                &mut rate_limit_attempt,
-            );
+            let delay_ms = next_poll_delay_ms(&result, poll_interval_ms, &mut rate_limit_attempt);
             // A full batch means more messages are waiting; fetch them at once instead of
-            // making every topic of the channel wait a whole interval.
+            // making every topic of the channel wait a whole interval, however long it is.
             if batch_full && rate_limit_attempt == 0 {
                 continue;
             }
@@ -241,4 +263,15 @@ pub fn route_request_by_operation(topics: EwdsTopicConfig) -> EwdsFallbackRouter
         let envelope = serde_json::from_str::<EwdsRequestEnvelope>(&message.payload).ok()?;
         Some(topics.for_operation(envelope.operation).request.clone())
     })
+}
+
+/// Routes a message without a `topicName` by its payload: a request to the request topic of its
+/// operation, an event to the topic of its event type. For a channel that carries both.
+pub fn route_by_payload(
+    topics: EwdsTopicConfig,
+    event_topics: EwdsEventTopicConfig,
+) -> EwdsFallbackRouter {
+    let requests = route_request_by_operation(topics);
+    let events = route_event_by_type(event_topics);
+    Box::new(move |message| requests(message).or_else(|| events(message)))
 }

@@ -9,6 +9,8 @@ use gsy_community_client::order_events::{
 use primitives::db_api_schema::orders::DbOrderSchema;
 use primitives::ewds::dto::EwdsEventEnvelope;
 use primitives::ewds::dto::{EwdsOrderDto, EwdsSendMessageDto, FacilityMarketValidationRequest};
+use primitives::ewds::inbox::EwdsPollIntervals;
+use primitives::ewds::layout::EwdsChannelLayout;
 use primitives::ewds::{
     is_invalid_event, EwdsClient, EwdsClientConfig, EwdsEventTopicConfig, EwdsEventType,
     EwdsTopicConfig,
@@ -219,8 +221,6 @@ async fn handler_with_transport(
         order_registry,
         EwdsClient::new(EwdsClientConfig {
             gateway_base: id_service.uri(),
-            request_fqcn: "gsy.requests.pub".to_string(),
-            response_fqcn: "gsy.responses.sub".to_string(),
             topic_owner: "test.owner".to_string(),
             topic_version: "1.0.0".to_string(),
             consumer_client_id: "gsycommunityclient".to_string(),
@@ -228,16 +228,28 @@ async fn handler_with_transport(
             poll_interval_ms: 10,
             empty_response_grace_ms: 0,
             topics: EwdsTopicConfig::default(),
-            event_publish_fqcn: "gsy.events.pub".to_string(),
-            event_subscribe_fqcn: "gsy.events.sub".to_string(),
             event_batch_size: 50,
-            event_poll_interval_ms: 10,
+            poll_intervals: EwdsPollIntervals::default(),
             event_handle_attempts: 3,
             event_retry_delay_ms: 10,
             event_topics: EwdsEventTopicConfig::default(),
-        }),
+        })
+        .with_layout(rejection_channels()),
     )
     .unwrap()
+}
+
+/// The channel rejections go to: FOS's, as the only one that carries order status notifications.
+fn rejection_channels() -> EwdsChannelLayout {
+    let channels = json!([{
+        "fqcn": "fos.pub",
+        "type": "pub",
+        "conditions": {
+            "dids": ["did:ethr:ewc:0x1111111111111111111111111111111111111111"],
+            "topics": [{"topicName": "orderEvent", "owner": "test.owner"}],
+        },
+    }]);
+    EwdsChannelLayout::new(serde_json::from_value(channels).unwrap(), "test.owner")
 }
 
 async fn rejection_events(server: &MockServer) -> Vec<EwdsEventEnvelope<Vec<EwdsOrderDto>>> {
@@ -250,7 +262,7 @@ async fn rejection_events(server: &MockServer) -> Vec<EwdsEventEnvelope<Vec<Ewds
             // Rejections must never be written to the order database through HTTP.
             assert!(matches!(
                 request.url.path(),
-                "/facilities" | "/facilities/validate" | "/api/v2/messages"
+                "/facilities" | "/facilities/validate" | "/api/v2/messages" | "/api/v2/channels"
             ));
             if request.url.path() != "/api/v2/messages"
                 || request.method == wiremock::http::Method::GET
@@ -262,12 +274,12 @@ async fn rejection_events(server: &MockServer) -> Vec<EwdsEventEnvelope<Vec<Ewds
             if payload.get("operation").is_some() {
                 return None;
             }
-            assert_eq!(sent.fqcn, "gsy.events.pub");
-            assert_eq!(sent.topic_name, "order");
+            assert_eq!(sent.fqcn, "fos.pub");
+            assert_eq!(sent.topic_name, "orderEvent");
             let event: EwdsEventEnvelope<Vec<EwdsOrderDto>> =
                 serde_json::from_str(&sent.payload).unwrap();
             assert_eq!(event.event_type, EwdsEventType::OrderStatus);
-            assert_eq!(event.event_id, sent.transaction_id);
+            assert_eq!(sent.transaction_id, format!("{}-fos.pub", event.event_id));
             Some(event)
         })
         .collect()
@@ -989,6 +1001,30 @@ async fn subscriber_refuses_to_start_without_the_service_role() {
 async fn validates_over_ewds_and_derives_ids_locally_before_placing_orders() {
     let chain = deploy_mock_order_registry().await;
     let gateway = MockServer::start().await;
+    // The queries go on GSY's own pair, with the default topic owner of the client from env.
+    let query_topics = [
+        "facilitiesQuery",
+        "facilitiesQueryResponse",
+        "facilitiesValidate",
+        "facilitiesValidateResponse",
+    ]
+    .map(|topic| json!({"topicName": topic, "owner": "integration.apps.intelligent.auth.ewc"}));
+    Mock::given(method("GET"))
+        .and(path("/api/v2/channels"))
+        .respond_with(
+            ResponseTemplate::new(200).set_body_json(json!(["pub", "sub"].map(
+                |channel_type| json!({
+                    "fqcn": format!("gsy.{}", channel_type),
+                    "type": channel_type,
+                    "conditions": {
+                        "dids": ["did:ethr:ewc:0x1111111111111111111111111111111111111111"],
+                        "topics": query_topics,
+                    },
+                })
+            ))),
+        )
+        .mount(&gateway)
+        .await;
     let pending = Arc::new(std::sync::Mutex::new(Value::Null));
     let sent = pending.clone();
     Mock::given(method("POST"))
@@ -1413,28 +1449,51 @@ async fn order_registry_client_reports_why_the_contract_rejected_an_order() {
 
 #[tokio::test]
 #[serial_test::serial]
-async fn subscriber_places_submissions_but_not_status_notifications_from_the_events_channel() {
+async fn subscriber_places_submissions_from_its_channel_but_not_notifications_or_queries() {
     let chain = deploy_mock_order_registry().await;
     let id_service = mock_id_service().await;
     let gateway = MockServer::start().await;
     // A Submitted notification looks like a valid submission except for its event type.
-    // Place it first so an incorrect dispatch would submit the offer before the real bid.
+    // Notifications have their own topic; this one was sent on the submission topic by
+    // mistake. Place it first so an incorrect dispatch would submit the offer before the bid.
     let notification = EwdsEventEnvelope {
         event_type: EwdsEventType::OrderStatus,
         ..event("status-1", vec![offer()])
     };
+    // TUM's queries share its channel with the submissions; the off-chain storage answers them.
+    let query = json!({
+        "requestId": "tum-query-1",
+        "operation": "orders.query",
+        "payload": {},
+    });
+    // FOS's channel, with the default topic owner: EWDS_TOPIC_OWNER is unset below.
+    let topics = ["newOrdersEvent", "ordersQuery"]
+        .map(|topic| json!({"topicName": topic, "owner": "integration.apps.intelligent.auth.ewc"}));
+    Mock::given(method("GET"))
+        .and(path("/api/v2/channels"))
+        .respond_with(ResponseTemplate::new(200).set_body_json(json!([{
+            "fqcn": "fos.sub",
+            "type": "sub",
+            "conditions": {
+                "dids": ["did:ethr:ewc:0x1111111111111111111111111111111111111111"],
+                "topics": topics,
+            },
+        }])))
+        .mount(&gateway)
+        .await;
     Mock::given(method("GET"))
         .and(path("/api/v2/messages"))
-        .and(query_param("fqcn", "gsy.intelligent.events.sub"))
+        .and(query_param("fqcn", "fos.sub"))
         .and(query_param_is_missing("topicName"))
-        .and(query_param("clientId", "gsycommunityclientevents"))
+        .and(query_param("clientId", "gsycommunityclientfossub"))
         .respond_with(ResponseTemplate::new(200).set_body_json(json!([
+            {"topicName": "ordersQuery", "payload": query.to_string()},
             {
-                "topicName": "order",
+                "topicName": "newOrdersEvent",
                 "payload": serde_json::to_string(&notification).unwrap(),
             },
             {
-                "topicName": "order",
+                "topicName": "newOrdersEvent",
                 "payload": serde_json::to_string(&event("event-1", vec![bid()])).unwrap(),
             },
         ])))
@@ -1449,8 +1508,9 @@ async fn subscriber_places_submissions_but_not_status_notifications_from_the_eve
 
     // Serialize with tests that configure EWDS queries through environment variables.
     for key in [
-        "EWDS_EVENT_SUBSCRIBE_FQCN",
         "EWDS_ORDER_EVENT_TOPIC",
+        "EWDS_POLL_INTERVALS",
+        "EWDS_TOPIC_OWNER",
         "EWDS_COMMUNITY_CLIENT_ID",
         "EWDS_RESPONSE_CLIENT_ID",
         "OFFCHAIN_STORAGE_TRANSPORT",
@@ -1482,6 +1542,11 @@ async fn subscriber_places_submissions_but_not_status_notifications_from_the_eve
         .map(|order| order.order_id)
         .collect::<Vec<_>>();
     assert_eq!(order_ids, vec![bytes16(BID_ID)]);
+    // The query was neither answered nor reported as a rejected order.
+    let sent = gateway.received_requests().await.unwrap();
+    assert!(sent
+        .iter()
+        .all(|request| request.method != wiremock::http::Method::POST));
 }
 
 mod validate_order {

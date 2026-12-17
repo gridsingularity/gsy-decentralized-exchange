@@ -2,7 +2,7 @@ use crate::helpers::stored;
 use crate::evm_integration::{
     expected_market, new_market_event, register_market_community, MARKET_COMMUNITY,
 };
-use crate::ewds_handler::{mock_gateway, test_config};
+use crate::ewds_handler::{mock_gateway, spawn_inbox, test_config};
 use crate::helpers::{stop_app, ts};
 use chrono::{DateTime, Utc};
 use ethers::contract::LogMeta;
@@ -13,10 +13,8 @@ use gsy_ethers_listener::{
 };
 use gsy_offchain_storage::db::DatabaseWrapper;
 use gsy_offchain_storage::evm_handler::OffchainStorageEvmHandler;
-use gsy_offchain_storage::ewds_event_handler::{
-    handle_event, start_ewds_event_subscriber, EwdsEventPublisher,
-};
-use gsy_offchain_storage::ewds_handler::{handle_request, EwdsHandlerConfig};
+use gsy_offchain_storage::ewds_event_handler::{handle_event, EwdsEventPublisher};
+use gsy_offchain_storage::ewds_handler::{handle_request, start_ewds_inbox, EwdsHandlerConfig};
 use mongodb::bson::doc;
 use primitives::db_api_schema::grid_topology::{EnergyCommunitySchema, FacilitySchema, SiteSchema};
 use primitives::db_api_schema::orders::OrderStatus;
@@ -28,6 +26,7 @@ use primitives::ewds::dto::{
     EwdsEventEnvelope, EwdsFacilityDto, EwdsMarketDto, EwdsOrderDto, EwdsRequestEnvelope,
     EwdsSendMessageDto, EwdsTradeDto,
 };
+use primitives::ewds::layout::EwdsChannelLayout;
 use primitives::ewds::{is_invalid_event, EwdsEventType, EwdsOperation};
 use primitives::utils::{bytes16_to_uuid_string, epoch_to_rfc3339};
 use serde_json::{json, Value};
@@ -80,14 +79,31 @@ async fn assert_no_further_gateway_messages(server: &MockServer, expected: usize
     assert_eq!(server.received_requests().await.unwrap().len(), expected);
 }
 
-/// Every event gets a random UUID as its ID, which is also its DDHub transaction ID.
+/// The only publish channel: it carries every topic the off-chain storage publishes.
+const PUBLISH_CHANNEL: &str = "fos.pub";
+
+/// A publisher whose client already knows the channels, so the gateway only sees messages.
+fn publisher(server: &MockServer) -> EwdsEventPublisher {
+    let topics = ["tradeEvent", "clearingResultEvent", "marketEvent", "orderEvent"];
+    let topics = topics.map(|topic| json!({"topicName": topic, "owner": "test.owner"}));
+    let channels = json!([{
+        "fqcn": PUBLISH_CHANNEL,
+        "type": "pub",
+        "conditions": {"dids": ["did:ethr:ewc:0x1111111111111111111111111111111111111111"], "topics": topics},
+    }]);
+    let layout = EwdsChannelLayout::new(serde_json::from_value(channels).unwrap(), "test.owner");
+    EwdsEventPublisher::new(test_config(server.uri()).ewds_client().with_layout(layout))
+}
+
+/// Every event gets a random UUID as its ID. Its DDHub transaction ID on a channel is the event
+/// ID, a dash and the channel name.
 fn assert_event_id(message: &EwdsSendMessageDto, event: &serde_json::Value) {
-    assert!(
-        Uuid::parse_str(&message.transaction_id).is_ok(),
-        "{}",
-        message.transaction_id
+    let event_id = event["eventId"].as_str().unwrap();
+    assert!(Uuid::parse_str(event_id).is_ok(), "{}", event_id);
+    assert_eq!(
+        message.transaction_id,
+        format!("{}-{}", event_id, message.fqcn)
     );
-    assert_eq!(event["eventId"], json!(message.transaction_id));
 }
 
 fn event_payload(message: &EwdsSendMessageDto) -> serde_json::Value {
@@ -102,7 +118,7 @@ fn market_event_dto() -> EwdsMarketDto {
 fn evm_handler(app: &crate::helpers::TestApp, server: &MockServer) -> OffchainStorageEvmHandler {
     OffchainStorageEvmHandler {
         db: app.db_wrapper.clone(),
-        event_publisher: Some(EwdsEventPublisher::new(test_config(server.uri()))),
+        event_publisher: Some(publisher(server)),
     }
 }
 
@@ -164,10 +180,10 @@ async fn assert_trade_status_event(
 ) {
     let message = messages
         .iter()
-        .find(|message| message.topic_name == "trade")
+        .find(|message| message.topic_name == "tradeEvent")
         .unwrap();
     let envelope = event_payload(message);
-    assert_eq!(message.fqcn, "gsy.events.pub");
+    assert_eq!(message.fqcn, PUBLISH_CHANNEL);
     assert_eq!(envelope["eventType"], EwdsEventType::Trade.as_str());
     assert_eq!(envelope["occurredAt"], epoch_to_rfc3339(timestamp));
     assert_event_id(message, &envelope);
@@ -196,6 +212,7 @@ async fn assert_trade_status_event(
         &app.db_wrapper,
         &config.ewds_client(),
         &config,
+        "gsy.pub",
         EwdsRequestEnvelope {
             request_id: "status-query".into(),
             operation: EwdsOperation::TradesQuery,
@@ -218,8 +235,8 @@ async fn assert_order_status_event(
         .iter()
         .find(|message| event_payload(message)["eventType"] == EwdsEventType::OrderStatus.as_str())
         .expect("missing order-status event");
-    assert_eq!(message.topic_name, "order");
-    assert_eq!(message.fqcn, "gsy.events.pub");
+    assert_eq!(message.topic_name, "orderEvent");
+    assert_eq!(message.fqcn, PUBLISH_CHANNEL);
     let envelope = event_payload(message);
     assert_event_id(message, &envelope);
     assert_eq!(envelope["occurredAt"], epoch_to_rfc3339(timestamp));
@@ -290,7 +307,7 @@ fn trade(trade_uuid: &str, creation_time: u64) -> DbTradeSchema {
 #[tokio::test]
 async fn publish_trade_event_sends_event_on_events_channel() {
     let server = mock_gateway().await;
-    let publisher = EwdsEventPublisher::new(test_config(server.uri()));
+    let publisher = publisher(&server);
 
     publisher
         .publish_trade_event(vec![trade("trade-1", 950)])
@@ -300,8 +317,8 @@ async fn publish_trade_event_sends_event_on_events_channel() {
     let requests = server.received_requests().await.unwrap();
     assert_eq!(requests.len(), 1, "expected exactly one gateway POST");
     let send_dto: EwdsSendMessageDto = serde_json::from_slice(&requests[0].body).unwrap();
-    assert_eq!(send_dto.fqcn, "gsy.events.pub");
-    assert_eq!(send_dto.topic_name, "trade");
+    assert_eq!(send_dto.fqcn, PUBLISH_CHANNEL);
+    assert_eq!(send_dto.topic_name, "tradeEvent");
 
     let event: serde_json::Value = serde_json::from_str(&send_dto.payload).unwrap();
     assert_event_id(&send_dto, &event);
@@ -315,7 +332,7 @@ async fn publish_trade_event_sends_event_on_events_channel() {
 #[tokio::test]
 async fn publish_trade_event_sends_several_trades_in_one_event() {
     let server = mock_gateway().await;
-    let publisher = EwdsEventPublisher::new(test_config(server.uri()));
+    let publisher = publisher(&server);
 
     let mut updated = trade("trade-1", 950);
     updated.status_updated_at = Some(ts(1_100));
@@ -423,7 +440,7 @@ async fn verification_notifications_preserve_penalized_status_and_match_query_re
 #[tokio::test]
 async fn every_event_gets_its_own_id() {
     let server = mock_gateway().await;
-    let publisher = EwdsEventPublisher::new(test_config(server.uri()));
+    let publisher = publisher(&server);
 
     for _ in 0..2 {
         publisher
@@ -448,7 +465,7 @@ async fn every_event_gets_its_own_id() {
 #[tokio::test]
 async fn publish_clearing_result_event_sends_event_on_events_channel() {
     let server = mock_gateway().await;
-    let publisher = EwdsEventPublisher::new(test_config(server.uri()));
+    let publisher = publisher(&server);
     let clearing_result = ClearingResultSchema {
         market_id: "market-1".to_string(),
         clearing_status: ClearingStatus::Final,
@@ -470,8 +487,8 @@ async fn publish_clearing_result_event_sends_event_on_events_channel() {
     let requests = server.received_requests().await.unwrap();
     assert_eq!(requests.len(), 1, "expected exactly one gateway POST");
     let send_dto: EwdsSendMessageDto = serde_json::from_slice(&requests[0].body).unwrap();
-    assert_eq!(send_dto.fqcn, "gsy.events.pub");
-    assert_eq!(send_dto.topic_name, "clearingResult");
+    assert_eq!(send_dto.fqcn, PUBLISH_CHANNEL);
+    assert_eq!(send_dto.topic_name, "clearingResultEvent");
 
     let event: serde_json::Value = serde_json::from_str(&send_dto.payload).unwrap();
     assert_event_id(&send_dto, &event);
@@ -488,7 +505,7 @@ async fn publish_clearing_result_event_sends_event_on_events_channel() {
 #[tokio::test]
 async fn publish_market_event_sends_event_on_events_channel() {
     let server = mock_gateway().await;
-    let publisher = EwdsEventPublisher::new(test_config(server.uri()));
+    let publisher = publisher(&server);
 
     publisher
         .publish_market_event(vec![market_event_dto()], ts(1_200))
@@ -498,8 +515,8 @@ async fn publish_market_event_sends_event_on_events_channel() {
     let requests = server.received_requests().await.unwrap();
     assert_eq!(requests.len(), 1, "expected exactly one gateway POST");
     let send_dto: EwdsSendMessageDto = serde_json::from_slice(&requests[0].body).unwrap();
-    assert_eq!(send_dto.fqcn, "gsy.events.pub");
-    assert_eq!(send_dto.topic_name, "market");
+    assert_eq!(send_dto.fqcn, PUBLISH_CHANNEL);
+    assert_eq!(send_dto.topic_name, "marketEvent");
 
     let event: serde_json::Value = serde_json::from_str(&send_dto.payload).unwrap();
     assert_event_id(&send_dto, &event);
@@ -529,7 +546,7 @@ async fn publish_does_not_retry_or_panic_when_gateway_rejects_event() {
         .respond_with(ResponseTemplate::new(400).set_body_string("invalid topic"))
         .mount(&server)
         .await;
-    let publisher = EwdsEventPublisher::new(test_config(server.uri()));
+    let publisher = publisher(&server);
 
     // The send error is logged inside the task; the task itself must still finish cleanly.
     publisher
@@ -541,33 +558,23 @@ async fn publish_does_not_retry_or_panic_when_gateway_rejects_event() {
 }
 
 #[test]
-fn handler_config_defaults_to_the_events_channels() {
+fn handler_config_defaults_to_the_event_topics() {
     let config = EwdsHandlerConfig::from_env();
     for (env_key, actual, expected) in [
         (
-            "EWDS_EVENT_PUBLISH_FQCN",
-            config.event_publish_fqcn.as_str(),
-            "gsy.intelligent.events.pub",
-        ),
-        (
-            "EWDS_EVENT_SUBSCRIBE_FQCN",
-            config.event_subscribe_fqcn.as_str(),
-            "gsy.intelligent.events.sub",
-        ),
-        (
             "EWDS_TRADE_EVENT_TOPIC",
             config.event_topic(EwdsEventType::Trade),
-            "trade",
+            "tradeEvent",
         ),
         (
             "EWDS_CLEARING_RESULT_EVENT_TOPIC",
             config.event_topic(EwdsEventType::ClearingResult),
-            "clearingResult",
+            "clearingResultEvent",
         ),
         (
             "EWDS_MARKET_EVENT_TOPIC",
             config.event_topic(EwdsEventType::Market),
-            "market",
+            "marketEvent",
         ),
         (
             "EWDS_MEASUREMENTS_EVENT_TOPIC",
@@ -577,22 +584,27 @@ fn handler_config_defaults_to_the_events_channels() {
         (
             "EWDS_FACILITY_EVENT_TOPIC",
             config.event_topic(EwdsEventType::Facility),
-            "facility",
+            "facilityEvent",
         ),
         (
             "EWDS_SITE_EVENT_TOPIC",
             config.event_topic(EwdsEventType::Site),
-            "site",
+            "siteEvent",
         ),
         (
             "EWDS_COMMUNITY_EVENT_TOPIC",
             config.event_topic(EwdsEventType::Community),
-            "community",
+            "communityEvent",
         ),
         (
             "EWDS_ORDER_EVENT_TOPIC",
             config.event_topic(EwdsEventType::Order),
-            "order",
+            "newOrdersEvent",
+        ),
+        (
+            "EWDS_ORDER_STATUS_EVENT_TOPIC",
+            config.event_topic(EwdsEventType::OrderStatus),
+            "orderEvent",
         ),
     ] {
         // Only the defaults are under test; an explicitly configured value is left alone.
@@ -629,7 +641,7 @@ async fn trade_matched_publishes_trade_event() {
     .await;
     let message = messages
         .iter()
-        .find(|message| message.topic_name == "trade")
+        .find(|message| message.topic_name == "tradeEvent")
         .unwrap();
     let trade_id = bytes16_to_uuid_string(crate::helpers::entity_bytes(0x01));
     let event = event_payload(message);
@@ -799,7 +811,7 @@ async fn trade_matched_preserves_replayed_statuses() {
             .await;
             let message = new_messages
                 .iter()
-                .find(|message| message.topic_name == "trade")
+                .find(|message| message.topic_name == "tradeEvent")
                 .unwrap();
             assert_eq!(
                 event_payload(message)["data"],
@@ -889,7 +901,7 @@ async fn market_clearing_publishes_clearing_result_event() {
     let messages = wait_for_gateway_messages(&server, 1).await;
     let market_id = bytes16_to_uuid_string(crate::helpers::entity_bytes(0x07));
     let tx_hash = format!("{:?}", transaction_hash);
-    assert_eq!(messages[0].topic_name, "clearingResult");
+    assert_eq!(messages[0].topic_name, "clearingResultEvent");
     let event = event_payload(&messages[0]);
     assert_eq!(
         event["eventType"],
@@ -1025,7 +1037,7 @@ async fn new_market_publishes_market_event() {
         .unwrap();
 
     let messages = wait_for_gateway_messages(&server, 1).await;
-    assert_eq!(messages[0].topic_name, "market");
+    assert_eq!(messages[0].topic_name, "marketEvent");
     let event = event_payload(&messages[0]);
     assert_eq!(event["eventType"], json!(EwdsEventType::Market.as_str()));
     assert_event_id(&messages[0], &event);
@@ -1084,15 +1096,15 @@ async fn unmapped_market_event_is_not_stored_or_published_until_retry() {
 fn handler_config_maps_event_types_to_their_topics() {
     let config = test_config("http://gateway".to_string());
     for (event_type, topic) in [
-        (EwdsEventType::Trade, "trade"),
-        (EwdsEventType::ClearingResult, "clearingResult"),
-        (EwdsEventType::Market, "market"),
+        (EwdsEventType::Trade, "tradeEvent"),
+        (EwdsEventType::ClearingResult, "clearingResultEvent"),
+        (EwdsEventType::Market, "marketEvent"),
         (EwdsEventType::Measurements, "measurements"),
-        (EwdsEventType::Facility, "facility"),
-        (EwdsEventType::Site, "site"),
-        (EwdsEventType::Community, "community"),
-        (EwdsEventType::Order, "order"),
-        (EwdsEventType::OrderStatus, "order"),
+        (EwdsEventType::Facility, "facilityEvent"),
+        (EwdsEventType::Site, "siteEvent"),
+        (EwdsEventType::Community, "communityEvent"),
+        (EwdsEventType::Order, "newOrdersEvent"),
+        (EwdsEventType::OrderStatus, "orderEvent"),
     ] {
         assert_eq!(config.event_topic(event_type), topic);
     }
@@ -1962,13 +1974,29 @@ async fn event_subscriber_skips_bad_messages_and_saves_the_next_one() {
         json!([facility_json("facility-1", "owner-1")]),
     );
     Mock::given(method("GET"))
+        .and(path("/api/v2/channels"))
+        .respond_with(ResponseTemplate::new(200).set_body_json(json!([{
+            "fqcn": "hslu.sub",
+            "type": "sub",
+            "conditions": {
+                "dids": ["did:ethr:ewc:0x1111111111111111111111111111111111111111"],
+                "topics": [
+                    {"topicName": "facilityEvent", "owner": "test.owner"},
+                    {"topicName": "siteEvent", "owner": "test.owner"},
+                ],
+            },
+        }])))
+        .mount(&server)
+        .await;
+    Mock::given(method("GET"))
         .and(path("/api/v2/messages"))
-        .and(query_param("fqcn", "gsy.events.sub"))
+        .and(query_param("fqcn", "hslu.sub"))
+        .and(query_param("clientId", "gsyoffchainstoragehslusub"))
         .and(query_param_is_missing("topicName"))
         .respond_with(ResponseTemplate::new(200).set_body_json(json!([
-            {"topicName": "facility", "payload": "not an event"},
-            {"topicName": "facility", "payload": serde_json::to_string(&wrong_topic_event).unwrap()},
-            {"topicName": "facility", "payload": serde_json::to_string(&facility_event).unwrap()},
+            {"topicName": "facilityEvent", "payload": "not an event"},
+            {"topicName": "facilityEvent", "payload": serde_json::to_string(&wrong_topic_event).unwrap()},
+            {"topicName": "facilityEvent", "payload": serde_json::to_string(&facility_event).unwrap()},
         ])))
         .mount(&server)
         .await;
@@ -1979,9 +2007,12 @@ async fn event_subscriber_skips_bad_messages_and_saves_the_next_one() {
         .mount(&server)
         .await;
 
-    let subscriber = tokio::spawn(start_ewds_event_subscriber(
+    // The inbox reads the channels from the gateway.
+    let config = test_config(server.uri());
+    let subscriber = tokio::spawn(start_ewds_inbox(
         app.db_wrapper.clone(),
-        test_config(server.uri()),
+        config.clone(),
+        config.ewds_client(),
     ));
     let mut facilities = Vec::new();
     for _ in 0..100 {
@@ -1996,5 +2027,121 @@ async fn event_subscriber_skips_bad_messages_and_saves_the_next_one() {
     assert_eq!(facilities, vec![facility("facility-1", "owner-1")]);
     assert!(stored(app.db_wrapper.sites()).await.is_empty());
 
+    stop_app(app).await;
+}
+
+#[tokio::test]
+async fn a_pilot_channel_that_cannot_be_read_does_not_hold_up_the_others() {
+    let app = init_app().await;
+    let server = MockServer::start().await;
+    Mock::given(method("GET"))
+        .and(path("/api/v2/messages"))
+        .and(query_param("fqcn", "hslu.sub"))
+        .respond_with(ResponseTemplate::new(500).set_body_string("broker unavailable"))
+        .mount(&server)
+        .await;
+    let facility_event = event(
+        EwdsEventType::Facility,
+        "aem-event",
+        json!([facility_json("aem-facility", "owner-1")]),
+    );
+    Mock::given(method("GET"))
+        .and(path("/api/v2/messages"))
+        .and(query_param("fqcn", "aem.sub"))
+        .respond_with(ResponseTemplate::new(200).set_body_json(json!([{
+            "topicName": "facilityEvent",
+            "topicOwner": "test.owner",
+            "payload": serde_json::to_string(&facility_event).unwrap(),
+        }])))
+        .up_to_n_times(1)
+        .mount(&server)
+        .await;
+    Mock::given(method("GET"))
+        .and(path("/api/v2/messages"))
+        .respond_with(ResponseTemplate::new(200).set_body_json(json!([])))
+        .with_priority(10)
+        .mount(&server)
+        .await;
+
+    let inbox = spawn_inbox(&app.db_wrapper, test_config(server.uri()));
+    let mut facilities = Vec::new();
+    for _ in 0..100 {
+        facilities = stored(app.db_wrapper.facilities()).await;
+        if !facilities.is_empty() {
+            break;
+        }
+        tokio::time::sleep(Duration::from_millis(50)).await;
+    }
+    inbox.abort();
+
+    assert_eq!(facilities, vec![facility("aem-facility", "owner-1")]);
+    let hslu_polls = server
+        .received_requests()
+        .await
+        .unwrap()
+        .iter()
+        .filter(|request| {
+            request
+                .url
+                .query_pairs()
+                .any(|(key, value)| key == "fqcn" && value == "hslu.sub")
+        })
+        .count();
+    assert!(hslu_polls >= 1, "hslu.sub was never polled");
+    stop_app(app).await;
+}
+
+#[tokio::test]
+async fn events_from_every_pilot_channel_are_stored() {
+    let app = init_app().await;
+    let server = MockServer::start().await;
+    for (pilot, facility_id) in [("hslu", "hslu-facility"), ("aem", "aem-facility")] {
+        let facility_event = event(
+            EwdsEventType::Facility,
+            &format!("{}-event", pilot),
+            json!([facility_json(facility_id, "owner-1")]),
+        );
+        Mock::given(method("GET"))
+            .and(path("/api/v2/messages"))
+            .and(query_param("fqcn", format!("{}.sub", pilot)))
+            .and(query_param(
+                "clientId",
+                format!("gsyoffchainstorage{}sub", pilot),
+            ))
+            .respond_with(ResponseTemplate::new(200).set_body_json(json!([{
+                "topicName": "facilityEvent",
+                "topicOwner": "test.owner",
+                "payload": serde_json::to_string(&facility_event).unwrap(),
+            }])))
+            .up_to_n_times(1)
+            .mount(&server)
+            .await;
+    }
+    Mock::given(method("GET"))
+        .and(path("/api/v2/messages"))
+        .respond_with(ResponseTemplate::new(200).set_body_json(json!([])))
+        .with_priority(10)
+        .mount(&server)
+        .await;
+
+    let inbox = spawn_inbox(&app.db_wrapper, test_config(server.uri()));
+    let mut facilities = Vec::new();
+    for _ in 0..100 {
+        facilities = stored(app.db_wrapper.facilities()).await;
+        if facilities.len() >= 2 {
+            break;
+        }
+        tokio::time::sleep(Duration::from_millis(50)).await;
+    }
+    inbox.abort();
+
+    facilities.sort_by(|a, b| a.facility_id.cmp(&b.facility_id));
+    assert_eq!(
+        facilities,
+        vec![
+            facility("aem-facility", "owner-1"),
+            facility("hslu-facility", "owner-1"),
+        ]
+    );
     stop_app(app).await;
 }

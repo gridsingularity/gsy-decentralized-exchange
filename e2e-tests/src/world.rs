@@ -6,7 +6,7 @@ use gsy_community_client::offchain_storage_connector::adapter::AreaMarketInfoAda
 use primitives::certificates::LocalOriginRecord;
 use primitives::db_api_schema::grid_topology::{FacilitySchema, SiteSchema};
 use primitives::db_api_schema::market::MarketSchema;
-use primitives::db_api_schema::profiles::{ForecastSchema, MeasurementSchema};
+use primitives::db_api_schema::profiles::ForecastSchema;
 use primitives::db_api_schema::trades::DbTradeSchema;
 use primitives::MatchingAlgorithm;
 use reqwest::Client;
@@ -105,7 +105,6 @@ pub struct MyWorld {
     pub community_market_trades: Vec<DbTradeSchema>,
     pub submitted_site: Option<SiteSchema>,
     pub submitted_facility: Option<FacilitySchema>,
-    pub submitted_measurements: Vec<MeasurementSchema>,
     pub order_status_observer: Option<crate::steps::event_steps::OrderStatusObserver>,
     pub trade_status_observer: Option<crate::steps::event_steps::TradeStatusObserver>,
     pub green_proof: GreenProofState,
@@ -187,7 +186,6 @@ impl MyWorld {
             community_market_trades: vec![],
             submitted_site: None,
             submitted_facility: None,
-            submitted_measurements: vec![],
             order_status_observer: None,
             trade_status_observer: None,
             green_proof: GreenProofState::default(),

@@ -67,6 +67,25 @@ async fn legacy_id_lookup_preserves_opaque_ids_over_http_and_ewds() {
         .mount(&server)
         .await;
 
+    // The id query goes on GSY's own pair, with the default topic owner.
+    let topics = ["idsQuery", "idsQueryResponse"]
+        .map(|topic| json!({"topicName": topic, "owner": "integration.apps.intelligent.auth.ewc"}));
+    let channels = ["pub", "sub"].map(|channel_type| {
+        json!({
+            "fqcn": format!("gsy.{channel_type}"),
+            "type": channel_type,
+            "conditions": {
+                "dids": ["did:ethr:ewc:0x1111111111111111111111111111111111111111"],
+                "topics": topics,
+            },
+        })
+    });
+    Mock::given(method("GET"))
+        .and(path("/api/v2/channels"))
+        .respond_with(ResponseTemplate::new(200).set_body_json(json!(channels)))
+        .mount(&server)
+        .await;
+
     std::env::set_var("OFFCHAIN_STORAGE_URL", server.uri());
     std::env::set_var("EWDS_GATEWAY_URL", server.uri());
     std::env::set_var("EWDS_RESPONSE_TIMEOUT_MS", "1000");

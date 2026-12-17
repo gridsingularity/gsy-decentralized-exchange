@@ -3,7 +3,9 @@ use anyhow::Context;
 use clap::Parser;
 use gsy_execution_engine::{
     primitives::penalty_policy::PenaltyPolicy,
-    services::execution_orchestrator::{finalize_timeslot, run_execution_cycle},
+    services::execution_orchestrator::{
+        finalize_timeslot, offchain_storage_client, run_execution_cycle,
+    },
     timeslot_scheduler::TimeslotScheduler,
     utils::cli::{Cli, Commands},
 };
@@ -63,6 +65,7 @@ async fn main() -> anyhow::Result<()> {
                 );
             }
             info!("Using off-chain storage URL: {}", offchain_url);
+            let offchain_storage_client = offchain_storage_client(&offchain_url);
 
             let mut timeslot_scheduler = TimeslotScheduler::from_env()?;
             let mut finalized_timeslot = None;
@@ -75,7 +78,7 @@ async fn main() -> anyhow::Result<()> {
                     timeslot
                 );
                 if let Err(e) = run_execution_cycle(
-                    &offchain_url,
+                    &offchain_storage_client,
                     &evm_node_url,
                     &trade_matching_address,
                     &execution_engine_private_key,
@@ -100,7 +103,7 @@ async fn main() -> anyhow::Result<()> {
                         expired
                     );
                     match finalize_timeslot(
-                        &offchain_url,
+                        &offchain_storage_client,
                         &evm_node_url,
                         &trade_matching_address,
                         &execution_engine_private_key,

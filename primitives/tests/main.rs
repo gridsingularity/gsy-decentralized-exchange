@@ -1,4 +1,6 @@
-use primitives::utils::{bytes16_to_hex, bytes16_to_uuid_string, hex_to_bytes16, uuid_v4_to_bytes16};
+use primitives::utils::{
+    bytes16_to_hex, bytes16_to_uuid_string, hex_to_bytes16, uuid_v4_to_bytes16,
+};
 
 #[cfg(test)]
 mod tests {

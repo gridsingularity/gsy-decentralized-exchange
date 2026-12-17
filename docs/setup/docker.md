@@ -85,38 +85,25 @@ Runtime defaults in `.env.ewds.local.example` match the EWF-shared values:
 
 ### EWDS DEX Overlay
 
-Once the local gateway can connect to the shared broker, create the GSY request/reply channels in the local Client Gateway and associate the required topics under `integration.apps.intelligent.auth.ewc`. The gateway API and scheduler must include `APPLICATION_NAMESPACE_REGULAR_EXPRESSION=\w+\.apps\..*\.(iam|auth)\.ewc`; without it, the gateway topic endpoints reject the Intelligent `.auth.ewc` owner as malformed. Then run the DEX stack with EWDS transport:
+Once the local gateway can connect to the shared broker, create the topics under `integration.apps.intelligent.auth.ewc` and the per-partner channels with `scripts/ewds_channels.py` (see [Per-Partner Channels from the Sheet](#per-partner-channels-from-the-sheet)). The gateway API and scheduler must include `APPLICATION_NAMESPACE_REGULAR_EXPRESSION=\w+\.apps\..*\.(iam|auth)\.ewc`; without it, the gateway topic endpoints reject the Intelligent `.auth.ewc` owner as malformed. Then run the DEX stack with EWDS transport.
 
 Channel/topic setup checklist:
 
 1. Open `http://localhost:3009`.
 2. In `Topic Management`, select the `Intelligent Integration Service` application (`integration.apps.intelligent.auth.ewc`).
-3. Confirm the required topic versions exist: `ordersQuery`,
-   `ordersQueryResponse`, `tradesQuery`, `tradesQueryResponse`,
-   `measurementsQuery`, `measurementsQueryResponse`, `communitiesQuery`, and
-   `communitiesQueryResponse`.
-4. If a topic is missing, request or use the `topiccreator` role before creating the topic schema version.
-5. In `Channel Management`, create the four local messaging channels listed below.
-6. Configure recipient resolution for each channel. The request publish channel
-   must resolve only to the designated GSY off-chain-storage responder DID. The
-   response publish channel can resolve to all GSY request-client DIDs.
-7. Keep payload encryption disabled for the first smoke test; enable it later only if required.
-
-| Local channel FQCN | Gateway type | Attached topics | Used by |
-|---|---|---|---|
-| `gsy.intelligent.requests.pub` | Publish | `ordersQuery`, `tradesQuery`, `measurementsQuery`, `communitiesQuery` | matching/execution engines, market orchestrator, and E2E runner publish requests |
-| `gsy.intelligent.requests.sub` | Subscribe | `ordersQuery`, `tradesQuery`, `measurementsQuery`, `communitiesQuery` | off-chain storage service polls requests |
-| `gsy.intelligent.responses.pub` | Publish | `ordersQueryResponse`, `tradesQueryResponse`, `measurementsQueryResponse`, `communitiesQueryResponse` | off-chain storage service publishes responses |
-| `gsy.intelligent.responses.sub` | Subscribe | `ordersQueryResponse`, `tradesQueryResponse`, `measurementsQueryResponse`, `communitiesQueryResponse` | matching/execution engines, market orchestrator, and E2E runner poll responses |
+3. Creating topics requires the `topiccreator` role; request it if the script
+   cannot create a missing topic.
+4. Run `scripts/ewds_channels.py --dry-run`, then without it. Check in
+   `Channel Management` that every channel lists its partner's DID and the
+   topics of the sheet.
+5. Payload encryption stays disabled on every channel.
 
 DDHub Client Gateway requires unique internal channel names, so publish and subscribe records cannot reuse the same FQCN. The topic owner and topic names remain the same across channels; only the local channel FQCN changes by direction.
 
-Do not use a broad role shared by multiple off-chain-storage deployments as the
-request publish channel recipient condition. Every qualified deployment can
-then answer the same request ID, and clients can observe conflicting snapshots
-from different databases. A broad role is useful for an initial delivery smoke
-test, but request/reply operation requires one authoritative responder per
-request channel.
+Only one off-chain storage should answer the requests of a DID. Deployments on
+the same DID read the same sub channels with their own client IDs, so each of
+them answers every request, and clients can observe conflicting snapshots from
+different databases.
 
 DDHub topic names must not contain dots. Use camelCase topic names in the gateway and keep dotted names only inside the JSON payload `operation` field, for example topic `ordersQuery` with payload operation `orders.query`.
 
@@ -124,15 +111,12 @@ Gateway messaging details confirmed during the smoke test:
 
 - `POST /api/v2/messages` expects `payload` to be a JSON-encoded string.
 - `POST /api/v2/messages` must include `topicVersion`; the default is `EWDS_TOPIC_VERSION=1.0.0`.
-- `POST /api/v2/messages` must include `transactionId` and `anonymousRecipient`; use an empty `anonymousRecipient` array for role-based recipient resolution.
+- `POST /api/v2/messages` must include `transactionId` and `anonymousRecipient`; use an empty `anonymousRecipient` array, so the gateway sends to the DIDs of the channel.
 - `GET /api/v2/messages` must include a stable `clientId` receive cursor. Client IDs must be alphanumeric; the gateway rejects hyphens, dots, and other punctuation.
 
-Default channel/runtime mapping:
-
-- `EWDS_REQUEST_PUBLISH_FQCN=gsy.intelligent.requests.pub`
-- `EWDS_REQUEST_SUBSCRIBE_FQCN=gsy.intelligent.requests.sub`
-- `EWDS_RESPONSE_PUBLISH_FQCN=gsy.intelligent.responses.pub`
-- `EWDS_RESPONSE_SUBSCRIBE_FQCN=gsy.intelligent.responses.sub`
+The services take their channels from the gateway (`GET /api/v2/channels`), so
+set them up with `scripts/ewds_channels.py` before starting the services (see
+[Per-Partner Channels from the Sheet](#per-partner-channels-from-the-sheet)).
 
 ```bash
 docker compose --env-file .env.ewds.local -f docker-compose.yml up --build
@@ -163,19 +147,20 @@ Useful runtime overrides:
 - `EWDS_GATEWAY_PROXY_PORT` (browser-facing proxy port, defaults to `3009`)
 - `EWDS_TOPIC_OWNER=integration.apps.intelligent.auth.ewc`
 - `EWDS_TOPIC_VERSION=1.0.0`
-- `EWDS_REQUEST_PUBLISH_FQCN` / `EWDS_REQUEST_SUBSCRIBE_FQCN`
-- `EWDS_RESPONSE_PUBLISH_FQCN` / `EWDS_RESPONSE_SUBSCRIBE_FQCN`
 - `EWDS_OFFCHAIN_STORAGE_CLIENT_ID` / `EWDS_MATCHING_ENGINE_CLIENT_ID` / `EWDS_EXECUTION_ENGINE_CLIENT_ID`
 - `EWDS_ORDERS_REQUEST_TOPIC` / `EWDS_ORDERS_RESPONSE_TOPIC`
 - `EWDS_TRADES_REQUEST_TOPIC` / `EWDS_TRADES_RESPONSE_TOPIC`
 - `EWDS_MEASUREMENTS_REQUEST_TOPIC` / `EWDS_MEASUREMENTS_RESPONSE_TOPIC`
 - `EWDS_ENABLE_HANDLER=true` (enables EWDS query responder in `gsy-offchain-storage`)
-- `EWDS_HANDLER_POLL_INTERVAL_MS` (default `1000`) / `EWDS_HANDLER_BATCH_SIZE`
-- `EWDS_EVENT_POLL_INTERVAL_MS` (default `1000`): how often the off-chain
-  storage and the community client poll the events channel.
-- The client ID variables are bases: a service polls the requests and events
-  channels as `<id>requests` / `<id>events`, and each query response topic as
-  `<id><responseTopic>`. See
+- `EWDS_HANDLER_BATCH_SIZE` (default `100`): the most messages one poll of a
+  sub channel by the off-chain storage fetches.
+- `EWDS_POLL_INTERVALS`: how often the sub channels are polled, as
+  `topic=interval` or `channel=interval`, over defaults per message kind. The
+  compose files set `blooo.sub=30s` for the off-chain storage. See
+  [Poll Intervals](../platform/ewds-integration.md#poll-intervals).
+- The client ID variables are bases: a service polls each sub channel as
+  `<id><channel>` (`gsyoffchainstoragefossub` for `fos.sub`), and each query
+  response topic as `<id><responseTopic>`. See
   [Polling](../platform/ewds-integration.md#polling).
 - `EWDS_EVENT_HANDLE_ATTEMPTS` (default `8`) / `EWDS_EVENT_RETRY_DELAY_MS`
   (default `2000`): how often a failed inbound event is tried and how long the
@@ -184,6 +169,60 @@ Useful runtime overrides:
 - `EWDS_EMPTY_RESPONSE_GRACE_MS` controls how long a query waits for a
   non-empty reply after receiving an empty reply with the same request ID.
 - `EWDS_RATE_LIMIT_BACKOFF_MS` / `EWDS_RATE_LIMIT_MAX_BACKOFF_MS`
+
+### Per-Partner Channels from the Sheet
+
+`scripts/ewds_channels.py` creates one channel pair per partner, restricted to
+the partner's DID. The "GSY" tab of the shared *EWDS CGW Channel
+Configurations* workbook defines the channels, one row per topic with its
+version; a row without a Namespace continues the channel above it. The repo
+holds a copy of only that tab, `scripts/ewds_channels.xlsx`.
+
+The script reads the partners' DIDs from `scripts/ewds_dids.json`, which is
+in `.gitignore` so that DIDs never enter this public repo. Create it once from
+the "DID Assignments" tab of the shared workbook, and update it when a partner
+or a DID changes. It maps each partner name, as the GSY tab's Restrictions
+write it, to its DID and alternate DID. The names become address book
+contacts (below), which the gateway accepts with 3 to 255 characters:
+
+```json
+{
+  "TUM": ["did:ethr:ewc:0x…"],
+  "HSLU": ["did:ethr:ewc:0x…"],
+  "GREENVOLT": ["did:ethr:ewc:0x…"]
+}
+```
+
+```bash
+pip install -r scripts/requirements.txt
+python3 scripts/ewds_channels.py --show       # channel table, needs no DIDs
+python3 scripts/ewds_channels.py --dry-run    # what a run would change
+python3 scripts/ewds_channels.py              # create topics, create or update channels
+```
+
+A run also names each DID of `scripts/ewds_dids.json` after its partner in the
+gateway's address book (`/api/v2/contacts`), which the gateway UI shows. It
+adds missing contacts and renames others, such as `FOS` to `TUM`. Contacts of
+other DIDs stay, and nothing is deleted.
+
+- The script lints the sheet and the DIDs first and changes nothing on any
+  error.
+- It writes a channel only if its settings differ, and skips channels without
+  topics in the sheet.
+- `--test-channels` adds the GSY-only e2e pair `gsy.test.pub` / `gsy.test.sub`.
+- `--channel FQCN` limits a run to some channels.
+- `BASE_URL`, `EWDS_TOPIC_OWNER`, `MAX_ATTEMPTS` and `CHANNEL_PAUSE_SECS`
+  configure it; see `--help`.
+
+When the GSY tab changes, copy its rows into `scripts/ewds_channels.xlsx`. The
+repo copy must hold no other tab of the shared workbook, and no DIDs.
+
+The services read the channels once, so restart them after a run that
+changed any.
+
+The script never deletes a channel. The services no longer use the six
+`gsy.intelligent.*` channels, which `scripts/ewds_channel_topic_handler.sh`
+maintains. Delete them on the gateway once the partners have switched.
 
 ### EWDS Smoke Test
 
@@ -269,14 +308,15 @@ Expected healthy signals:
 
 - `ddhub-gateway-scheduler` no longer logs `Timeout has occurred` for `https://ddhub-ewc.energyweb.org/auth/login`.
 - `ddhub-gateway-scheduler` refreshes applications and topics for `integration.apps.intelligent.auth.ewc`.
-- `gsy-offchain-storage` logs `Starting EWDS request handler` with `request_fqcn=gsy.intelligent.requests.sub` and `response_fqcn=gsy.intelligent.responses.pub`.
+- `gsy-offchain-storage` logs `Starting EWDS inbox`, then `Polling EWDS channel <fqcn> every <interval>` for each sub channel it reads, and no `EWDS channel layout` errors.
 - `gsy-matching-engine` logs `Fetching orders via EWDS transport`.
 - `gsy-execution-engine` sends `tradesQuery` and `measurementsQuery` through EWDS when the execution cycle reaches those reads.
 
 Errors that indicate channel/topic setup is still incomplete:
 
-- `CHANNEL::NOT_FOUND`: the queried FQCN was not created in Channel Management, or the service is using the wrong publish/subscribe env var.
-- `MESSAGING::RECIPIENTS_NOT_PRESENT`: the publish/subscribe counterpart or role restriction is missing.
+- `CHANNEL::NOT_FOUND`: the channel was deleted on the gateway after the service read the channel list; restart the service.
+- `EWDS channel layout: …` at startup: no channel carries a topic the service needs, or a reply channel is missing; fix the sheet and run `scripts/ewds_channels.py`.
+- `MESSAGING::RECIPIENTS_NOT_PRESENT`: the partner has not set up its counterpart channel, or the DID restriction is missing.
 - `VALIDATION::FAILED` with `Malformed owner name`: `EWDS_APPLICATION_NAMESPACE_REGULAR_EXPRESSION` is missing from the API or scheduler container env.
 - `topicVersion should not be empty`: `EWDS_TOPIC_VERSION` is missing.
 - `PAYLOAD JSON PARSE FAILED`: the DDHub payload was sent as an object instead of a JSON-encoded string.

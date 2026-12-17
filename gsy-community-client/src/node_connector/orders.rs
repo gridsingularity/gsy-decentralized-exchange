@@ -6,7 +6,7 @@ use primitives::db_api_schema::market::MarketSchema;
 use primitives::db_api_schema::orders::order_metadata_to_contract;
 use primitives::db_api_schema::profiles::ForecastSchema;
 use primitives::ewds::dto::{EwdsOrderDto, FacilityMarketValidationRequest};
-use primitives::ewds::{env_var, EwdsClient};
+use primitives::ewds::env_var;
 use primitives::offchain_storage::OffchainStorageClient;
 use primitives::utils::{
     datetime_to_epoch, derive_onchain_id, epoch_to_rfc3339, hex_to_bytes16, uuid_v4_to_bytes16,
@@ -251,7 +251,8 @@ pub async fn create_input_orders(
         .unwrap_or(false)
         && !rejected.is_empty()
     {
-        let ewds = EwdsClient::from_env("EWDS_COMMUNITY_CLIENT_ID", "gsycommunityclient", 60_000);
+        // The storage client's EWDS client, so a batch reads the gateway's channels once.
+        let ewds = offchain_storage_client.ewds_client();
         for (forecast, owner_id, reason) in rejected {
             let is_bid = forecast.energy_kwh > 0.0;
             let submission = EwdsOrderDto {
@@ -271,7 +272,7 @@ pub async fn create_input_orders(
                 preferred_trading_partner: None,
                 preferred_energy_rate: None,
             };
-            publish_rejection(&ewds, submission, reason).await;
+            publish_rejection(ewds, submission, reason).await;
         }
     }
     Ok(input_orders)

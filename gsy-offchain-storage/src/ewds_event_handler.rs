@@ -1,6 +1,5 @@
 use crate::db::measurements_service::insert_measurements;
 use crate::db::DatabaseWrapper;
-use crate::ewds_handler::EwdsHandlerConfig;
 use anyhow::{anyhow, Context, Result};
 use chrono::{DateTime, Utc};
 use primitives::db_api_schema::{
@@ -19,21 +18,30 @@ use serde_json::Value;
 use std::future::Future;
 use tokio::task::JoinHandle;
 use tokio::time::{sleep, Duration};
-use tracing::{error, info, warn};
+use tracing::{error, warn};
 use uuid::Uuid;
 
-/// The events other systems send to GSY. Each is polled on its own topic.
-const SUBSCRIBED_EVENT_TYPES: [EwdsEventType; 4] = [
+/// The events other systems send to GSY, which the off-chain storage stores.
+pub(crate) const SUBSCRIBED_EVENT_TYPES: [EwdsEventType; 4] = [
     EwdsEventType::Measurements,
     EwdsEventType::Facility,
     EwdsEventType::Site,
     EwdsEventType::Community,
 ];
 
+/// The events [`EwdsEventPublisher`] sends.
+pub(crate) const PUBLISHED_EVENT_TYPES: [EwdsEventType; 4] = [
+    EwdsEventType::OrderStatus,
+    EwdsEventType::Trade,
+    EwdsEventType::ClearingResult,
+    EwdsEventType::Market,
+];
+
 const DB_WRITE_ATTEMPTS: u32 = 3;
 const DB_RETRY_DELAY_MS: u64 = 500;
 
-/// Publishes domain events of the off-chain storage on the EWDS events channel.
+/// Publishes domain events of the off-chain storage on every EWDS publish channel that carries
+/// their topic.
 ///
 /// Every event is sent in its own background task, so callers such as the EVM listener are not
 /// stalled by gateway retries. The returned handle only needs to be awaited when the caller has
@@ -44,10 +52,8 @@ pub struct EwdsEventPublisher {
 }
 
 impl EwdsEventPublisher {
-    pub fn new(config: EwdsHandlerConfig) -> Self {
-        Self {
-            client: config.ewds_client(),
-        }
+    pub fn new(client: EwdsClient) -> Self {
+        Self { client }
     }
 
     pub fn publish_order_status_event(&self, orders: Vec<DbOrderSchema>) -> JoinHandle<()> {
@@ -168,21 +174,6 @@ impl EwdsEventPublisher {
 
         self.client.publish_event(&envelope).await
     }
-}
-
-pub async fn start_ewds_event_subscriber(db: DatabaseWrapper, config: EwdsHandlerConfig) {
-    info!(
-        "Starting EWDS event subscriber (gateway={}, fqcn={})",
-        config.gateway_url, config.event_subscribe_fqcn
-    );
-
-    let client = config.ewds_client();
-    let db = &db;
-    client
-        .run_event_subscriber(&SUBSCRIBED_EVENT_TYPES, |envelope| {
-            handle_event(db, envelope)
-        })
-        .await;
 }
 
 pub async fn handle_event(db: &DatabaseWrapper, envelope: EwdsEventEnvelope<Value>) -> Result<()> {

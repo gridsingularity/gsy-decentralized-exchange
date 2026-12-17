@@ -1,0 +1,2 @@
+# scripts/ewds_channels.py
+openpyxl==3.1.5

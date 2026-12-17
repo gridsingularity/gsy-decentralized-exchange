@@ -433,6 +433,35 @@ async fn forecast_validation_and_rejection_notifications_work_over_ewds() {
         })
         .mount(&gateway)
         .await;
+    // The queries go on GSY's own pair, the rejections to TUM.
+    let channel = |fqcn: &str, channel_type: &str, topics: &[&str]| {
+        json!({
+            "fqcn": fqcn,
+            "type": channel_type,
+            "conditions": {
+                "dids": ["did:ethr:ewc:0x1111111111111111111111111111111111111111"],
+                "topics": topics
+                    .iter()
+                    .map(|topic| json!({"topicName": topic, "owner": "integration.apps.intelligent.auth.ewc"}))
+                    .collect::<Vec<_>>(),
+            },
+        })
+    };
+    let queries = [
+        "facilitiesQuery",
+        "facilitiesQueryResponse",
+        "facilitiesValidate",
+        "facilitiesValidateResponse",
+    ];
+    Mock::given(method("GET"))
+        .and(path("/api/v2/channels"))
+        .respond_with(ResponseTemplate::new(200).set_body_json(json!([
+            channel("fos.pub", "pub", &["orderEvent"]),
+            channel("gsy.pub", "pub", &queries),
+            channel("gsy.sub", "sub", &queries),
+        ])))
+        .mount(&gateway)
+        .await;
     let previous_gateway = std::env::var("EWDS_GATEWAY_URL").ok();
     std::env::set_var("EWDS_GATEWAY_URL", gateway.uri());
     std::env::set_var("OFFCHAIN_STORAGE_TRANSPORT", "ewds");
@@ -459,18 +488,22 @@ async fn forecast_validation_and_rejection_notifications_work_over_ewds() {
         hex_to_bytes16(&derive_onchain_id("owner-2")).unwrap()
     );
     let requests = gateway.received_requests().await.unwrap();
-    assert!(
-        requests
-            .iter()
-            .all(|request| request.url.path() == "/api/v2/messages")
-    );
+    let paths = ["/api/v2/messages", "/api/v2/channels"];
+    assert!(requests.iter().all(|request| paths.contains(&request.url.path())));
+    // The queries and the rejections share one EWDS client, so the batch reads the channels once.
+    let channel_reads = requests
+        .iter()
+        .filter(|request| request.url.path() == "/api/v2/channels")
+        .count();
+    assert_eq!(channel_reads, 1);
     let notifications: Vec<Value> = requests
         .iter()
         .filter(|request| request.method == "POST")
         .map(|request| serde_json::from_slice::<EwdsSendMessageDto>(&request.body).unwrap())
+        .filter(|message| message.fqcn == "fos.pub" && message.topic_name == "orderEvent")
         .map(|message| serde_json::from_str::<Value>(&message.payload).unwrap())
-        .filter(|payload| payload["eventType"] == "orderStatus.event")
         .collect();
+    assert!(notifications.iter().all(|payload| payload["eventType"] == "orderStatus.event"));
     // An unknown facility has no owner identity to include in an order notification.
     assert_eq!(notifications.len(), 1);
     let order = &notifications[0]["data"][0];

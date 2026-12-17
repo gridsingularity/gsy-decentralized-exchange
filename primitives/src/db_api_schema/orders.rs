@@ -182,9 +182,7 @@ pub fn order_metadata_to_contract(
 fn resolved_partner_id(id: &str) -> Result<[u8; 16]> {
     hex_to_bytes16(id)
         .filter(|value| *value != [0; 16])
-        .ok_or_else(|| {
-            anyhow!("Partner ID must be an on-chain actor hash before encoding")
-        })
+        .ok_or_else(|| anyhow!("Partner ID must be an on-chain actor hash before encoding"))
 }
 
 /// Decode the wire representation; the indexer resolves partner IDs via its ID mapping.
