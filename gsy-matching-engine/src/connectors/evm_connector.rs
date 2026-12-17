@@ -39,6 +39,29 @@ struct PreparedOrders {
     by_order_id: HashMap<String, DbOrderSchema>,
 }
 
+impl PreparedOrders {
+    fn retain_open_markets(
+        &mut self,
+        mut due_markets: HashSet<String>,
+        markets: &HashMap<String, TrackedMarket>,
+        now: u64,
+    ) -> HashSet<String> {
+        // Storage reads can outlast a market. A closed order reverts the entire batch.
+        due_markets.retain(|id| {
+            markets
+                .get(id)
+                .is_some_and(|market| now < market.closing_time)
+        });
+        self.open_bids
+            .retain(|order| due_markets.contains(&order.market_id));
+        self.open_offers
+            .retain(|order| due_markets.contains(&order.market_id));
+        self.by_order_id
+            .retain(|_, order| due_markets.contains(&order.market_id));
+        due_markets
+    }
+}
+
 #[derive(Default)]
 pub struct ClearingResult {
     pub market_id: Option<String>,
@@ -55,107 +78,14 @@ pub struct MarketMatches {
     pub clearing_result: ClearingResult,
 }
 
-pub async fn evm_subscribe(
-    orderbook_url: String,
-    node_url: String,
-    trade_matching_address: String,
-    matching_engine_private_key: String,
-    matching_algorithm: MatchingAlgorithm,
-    pay_as_clear_pricing: PayAsClearPricing,
-    clearing_schedule: ClearingSchedule,
-) -> Result<(), Error> {
-    info!("Connecting to EVM node {}", node_url);
-    let provider = Provider::<Ws>::connect(node_url.as_str()).await?;
-    if matches!(matching_algorithm, MatchingAlgorithm::PayAsClear) {
-        // Pay-as-clear markets are cleared at times derived from their own
-        // opening and closing time, not on block boundaries.
-        drop(provider);
-        return run_clearing_schedule(
-            orderbook_url.as_str(),
-            node_url.as_str(),
-            trade_matching_address.as_str(),
-            matching_engine_private_key.as_str(),
-            pay_as_clear_pricing,
-            clearing_schedule,
-        )
-        .await;
-    }
-    let matching_block_interval = matching_block_interval();
-    info!(
-        "Using {}-block matching interval for {}",
-        matching_block_interval, matching_algorithm
-    );
-    let mut last_processed_block = provider.get_block_number().await?;
-    // Keep track of which trigger "bucket" was already processed, so we do not
-    // miss matches when multiple blocks are mined between polling iterations.
-    let mut last_processed_trigger_bucket =
-        last_processed_block.as_u64().saturating_sub(1) / matching_block_interval;
-
-    loop {
-        let block_number = provider.get_block_number().await?;
-        if block_number > last_processed_block {
-            info!("Block {} observed", block_number);
-
-            let current_trigger_bucket = block_number.as_u64() / matching_block_interval;
-            if current_trigger_bucket > last_processed_trigger_bucket {
-                info!(
-                    "Matching trigger reached (bucket {} -> {}) at block {}",
-                    last_processed_trigger_bucket, current_trigger_bucket, block_number
-                );
-
-                if let Err(error) = run_matching_cycle(
-                    orderbook_url.as_str(),
-                    node_url.as_str(),
-                    trade_matching_address.as_str(),
-                    matching_engine_private_key.as_str(),
-                    &matching_algorithm,
-                    pay_as_clear_pricing,
-                )
-                .await
-                {
-                    error!("Matching cycle failed: {:?}", error);
-                }
-
-                last_processed_trigger_bucket = current_trigger_bucket;
-            }
-
-            last_processed_block = block_number;
-        }
-
-        sleep(Duration::from_secs(2)).await;
-    }
-}
-
-async fn run_matching_cycle(
-    orderbook_url: &str,
-    evm_node_url: &str,
-    trade_matching_address: &str,
-    matching_engine_private_key: &str,
-    matching_algorithm: &MatchingAlgorithm,
-    pay_as_clear_pricing: PayAsClearPricing,
-) -> Result<()> {
-    info!("Starting matching cycle");
-    info!("Fetching open orders from {}", orderbook_url);
-
-    let prepared_orders =
-        fetch_open_orders_from_orderbook_service(orderbook_url.to_string()).await?;
-    match_and_submit(
-        prepared_orders,
-        evm_node_url,
-        trade_matching_address,
-        matching_engine_private_key,
-        matching_algorithm,
-        pay_as_clear_pricing,
-    )
-    .await
-}
-
+/// Matches every order book with the matching algorithm of its market and
+/// submits all matches in one `submitMatches` transaction.
 async fn match_and_submit(
     prepared_orders: PreparedOrders,
     evm_node_url: &str,
     trade_matching_address: &str,
     matching_engine_private_key: &str,
-    matching_algorithm: &MatchingAlgorithm,
+    markets: &HashMap<String, TrackedMarket>,
     pay_as_clear_pricing: PayAsClearPricing,
 ) -> Result<()> {
     info!(
@@ -179,18 +109,12 @@ async fn match_and_submit(
         order_books.len()
     );
 
-    let matches_per_market =
-        match_order_books(order_books, matching_algorithm, pay_as_clear_pricing)?;
+    let matches_per_market = match_markets(order_books, markets, pay_as_clear_pricing)?;
     if matches_per_market.is_empty() {
-        info!("No matches generated by {} algorithm", matching_algorithm);
+        info!("No matches generated");
         return Ok(());
     }
 
-    info!(
-        "Generated matches for {} markets using {}",
-        matches_per_market.len(),
-        matching_algorithm
-    );
     send_submit_matches_transaction(
         evm_node_url,
         trade_matching_address,
@@ -205,74 +129,142 @@ async fn match_and_submit(
 /// How often the open orders are read to find markets that are not known yet.
 const MARKET_DISCOVERY_INTERVAL_SECONDS: u64 = 5;
 
-/// The open window of a market with open orders.
+/// A market with open orders, as its market record describes it.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub struct MarketWindow {
+pub struct TrackedMarket {
+    pub matching_algorithm: MatchingAlgorithm,
     pub opening_time: u64,
     pub closing_time: u64,
     /// Clearing times up to this time were already handled.
     pub checked_until: u64,
 }
 
-/// The markets that have a clearing time in `(checked_until, now]` and are
-/// still open at `now`.
+/// The open markets that are due at `now`. A pay-as-bid market is due when
+/// `block_interval_reached`. A pay-as-clear market is due when it has a
+/// clearing time in `(checked_until, now]`. Markets that use `amm` are never
+/// due, because the engine does not implement that algorithm.
 pub fn markets_due_for_clearing(
-    markets: &HashMap<String, MarketWindow>,
+    markets: &HashMap<String, TrackedMarket>,
     clearing_schedule: &ClearingSchedule,
     now: u64,
+    block_interval_reached: bool,
 ) -> HashSet<String> {
     markets
         .iter()
         .filter(|(_, market)| {
             now < market.closing_time
-                && clearing_schedule.is_clearing_due(
-                    market.opening_time,
-                    market.closing_time,
-                    market.checked_until,
-                    now,
-                )
+                && match market.matching_algorithm {
+                    MatchingAlgorithm::PayAsBid => block_interval_reached,
+                    MatchingAlgorithm::PayAsClear => clearing_schedule.is_clearing_due(
+                        market.opening_time,
+                        market.closing_time,
+                        market.checked_until,
+                        now,
+                    ),
+                    MatchingAlgorithm::AMM => false,
+                }
         })
         .map(|(market_id, _)| market_id.clone())
         .collect()
 }
 
-/// Clears every pay-as-clear market at the times `clearing_schedule` derives
-/// from the opening and closing time of the market.
+/// Match each market with its own algorithm, leaving untracked and AMM markets out.
+pub fn match_markets(
+    order_books: Vec<MatchingData>,
+    markets: &HashMap<String, TrackedMarket>,
+    pay_as_clear_pricing: PayAsClearPricing,
+) -> Result<Vec<MarketMatches>> {
+    let mut groups: HashMap<MatchingAlgorithm, Vec<MatchingData>> = HashMap::new();
+    for order_book in order_books {
+        match markets.get(order_book.market_id()) {
+            Some(market) if market.matching_algorithm == MatchingAlgorithm::AMM => continue,
+            Some(market) => groups
+                .entry(market.matching_algorithm)
+                .or_default()
+                .push(order_book),
+            None => warn!(
+                "Skipping the order book of market {}, which is not tracked",
+                order_book.market_id()
+            ),
+        }
+    }
+    let mut matches = Vec::new();
+    for (algorithm, books) in groups {
+        let results = match_order_books(books, &algorithm, pay_as_clear_pricing)?;
+        info!(
+            "Generated matches for {} markets using {}",
+            results.len(),
+            algorithm
+        );
+        matches.extend(results);
+    }
+    Ok(matches)
+}
+
+/// Matches each market with the matching algorithm of its market record:
+/// the pay-as-bid markets once every `MATCHING_ENGINE_BLOCK_INTERVAL` blocks,
+/// and each pay-as-clear market at the times `clearing_schedule` derives from
+/// its opening and closing time.
 ///
-/// The clock is checked every second. Markets are found through their open
-/// orders, so a market without orders is not cleared. A clearing whose orders
-/// cannot be read is retried on the next second; a clearing whose
-/// `submitMatches` transaction fails is not repeated.
-async fn run_clearing_schedule(
-    orderbook_url: &str,
-    evm_node_url: &str,
-    trade_matching_address: &str,
-    matching_engine_private_key: &str,
+/// The block number and the clock are checked every second. Markets are found
+/// through their open orders, so a market without orders is not matched. A
+/// matching run whose orders cannot be read is retried on the next second; a
+/// run whose `submitMatches` transaction fails is not repeated. The function
+/// returns when the block number cannot be read, so that the caller connects
+/// again.
+pub async fn evm_subscribe(
+    orderbook_url: String,
+    node_url: String,
+    trade_matching_address: String,
+    matching_engine_private_key: String,
+    offchain_storage_client: &OffchainStorageClient,
     pay_as_clear_pricing: PayAsClearPricing,
     clearing_schedule: ClearingSchedule,
-) -> Result<()> {
-    let offchain_storage_client =
-        OffchainStorageClient::from_env("EWDS_MATCHING_ENGINE_CLIENT_ID", "gsymatchingengine");
-    let mut markets: HashMap<String, MarketWindow> = HashMap::new();
+) -> Result<(), Error> {
+    info!("Connecting to EVM node {}", node_url);
+    let provider = Provider::<Ws>::connect(node_url.as_str()).await?;
+    let block_interval = matching_block_interval();
+    info!(
+        "Matching the pay-as-bid markets every {} blocks",
+        block_interval
+    );
+
+    let mut markets: HashMap<String, TrackedMarket> = HashMap::new();
+    let mut pending_lookups = HashMap::new();
     // Clearing times before the start are not made up for.
     let mut last_discovery = current_unix_time();
     let mut next_discovery = last_discovery;
+    // The block bucket (block number / block interval) whose pay-as-bid
+    // markets were matched last. A start on the first block of a bucket
+    // matches that bucket, so that a reconnect does not skip it.
+    let mut last_block_bucket = provider
+        .get_block_number()
+        .await?
+        .as_u64()
+        .saturating_sub(1)
+        / block_interval;
 
     loop {
         let now = current_unix_time();
+        let block_number = provider.get_block_number().await?.as_u64();
+        let block_bucket = block_number / block_interval;
+        let new_block_bucket = block_bucket > last_block_bucket;
         let mut prepared_orders = None;
 
-        if now >= next_discovery {
+        // A new block bucket reads the orders at once, so that a new pay-as-bid
+        // market is known before it is matched.
+        if now >= next_discovery || new_block_bucket {
             next_discovery = now + MARKET_DISCOVERY_INTERVAL_SECONDS;
-            match fetch_open_orders_from_orderbook_service(orderbook_url.to_string()).await {
+            match fetch_open_orders_from_orderbook_service(orderbook_url.clone()).await {
                 Ok(orders) => {
                     // The first orders of a new market arrived after the
                     // previous discovery, so its clearing times since then
                     // are still due.
                     discover_markets(
-                        &offchain_storage_client,
+                        offchain_storage_client,
                         &orders,
                         &mut markets,
+                        &mut pending_lookups,
                         last_discovery,
                     )
                     .await;
@@ -283,8 +275,17 @@ async fn run_clearing_schedule(
             }
         }
 
-        markets.retain(|_, market| now < market.closing_time);
-        let due_markets = markets_due_for_clearing(&markets, &clearing_schedule, now);
+        // Without the orders, the bucket is matched on the next second.
+        let block_interval_reached = new_block_bucket && prepared_orders.is_some();
+        if block_interval_reached {
+            info!(
+                "Block {} starts a new {}-block matching interval",
+                block_number, block_interval
+            );
+            last_block_bucket = block_bucket;
+        }
+        let due_markets =
+            markets_due_for_clearing(&markets, &clearing_schedule, now, block_interval_reached);
         for (market_id, market) in markets.iter_mut() {
             if !due_markets.contains(market_id) {
                 market.checked_until = now;
@@ -294,7 +295,7 @@ async fn run_clearing_schedule(
         if !due_markets.is_empty() {
             let prepared_orders = match prepared_orders {
                 Some(orders) => Ok(orders),
-                None => fetch_open_orders_from_orderbook_service(orderbook_url.to_string()).await,
+                None => fetch_open_orders_from_orderbook_service(orderbook_url.clone()).await,
             };
             match prepared_orders {
                 Ok(mut orders) => {
@@ -303,19 +304,15 @@ async fn run_clearing_schedule(
                             market.checked_until = now;
                         }
                     }
-                    info!("Clearing {} market(s): {:?}", due_markets.len(), due_markets);
-                    orders
-                        .open_bids
-                        .retain(|order| due_markets.contains(&order.market_id));
-                    orders
-                        .open_offers
-                        .retain(|order| due_markets.contains(&order.market_id));
+                    let due_markets =
+                        orders.retain_open_markets(due_markets, &markets, current_unix_time());
+                    info!("Clearing {} market(s): {due_markets:?}", due_markets.len());
                     if let Err(error) = match_and_submit(
                         orders,
-                        evm_node_url,
-                        trade_matching_address,
-                        matching_engine_private_key,
-                        &MatchingAlgorithm::PayAsClear,
+                        &node_url,
+                        &trade_matching_address,
+                        &matching_engine_private_key,
+                        &markets,
                         pay_as_clear_pricing,
                     )
                     .await
@@ -332,22 +329,35 @@ async fn run_clearing_schedule(
     }
 }
 
-/// Adds the markets of `orders` that are not in `markets` yet.
+/// Tracks the markets of the open `orders`. Markets that no open order refers
+/// to any more are dropped. Markets that are not tracked yet are added from
+/// their record in the off-chain storage; a market whose record cannot be read
+/// is left out and fetched again at the next discovery. A closed market stays
+/// tracked while it has open orders, so that it is not fetched again.
 async fn discover_markets(
     offchain_storage_client: &OffchainStorageClient,
     orders: &PreparedOrders,
-    markets: &mut HashMap<String, MarketWindow>,
+    markets: &mut HashMap<String, TrackedMarket>,
+    pending_lookups: &mut HashMap<String, u64>,
     checked_until: u64,
 ) {
-    let unknown_market_ids: HashSet<&String> = orders
+    let order_market_ids: HashSet<&String> = orders
         .open_bids
         .iter()
         .chain(orders.open_offers.iter())
         .map(|order| &order.market_id)
-        .filter(|market_id| !markets.contains_key(*market_id))
         .collect();
+    markets.retain(|market_id, _| order_market_ids.contains(market_id));
+    pending_lookups.retain(|market_id, _| order_market_ids.contains(market_id));
 
-    for market_id in unknown_market_ids {
+    for market_id in order_market_ids {
+        if markets.contains_key(market_id) {
+            continue;
+        }
+        // A failed lookup must not move this market's cursor past a clearing.
+        let checked_until = *pending_lookups
+            .entry(market_id.clone())
+            .or_insert(checked_until);
         let market = match offchain_storage_client.fetch_market(market_id).await {
             Ok(Some(market)) => market,
             Ok(None) => {
@@ -359,18 +369,26 @@ async fn discover_markets(
                 continue;
             }
         };
+        if market.matching_algorithm == MatchingAlgorithm::AMM {
+            warn!(
+                "Market {} uses the matching algorithm {}, which is not implemented; its orders are not matched",
+                market_id, market.matching_algorithm
+            );
+        }
         match (
             datetime_to_epoch(&market.opening_time),
             datetime_to_epoch(&market.closing_time),
         ) {
             (Ok(opening_time), Ok(closing_time)) => {
+                pending_lookups.remove(market_id);
                 info!(
-                    "Market {} is open from {} to {}",
-                    market_id, opening_time, closing_time
+                    "Market {} ({}) is open from {} to {}",
+                    market_id, market.matching_algorithm, opening_time, closing_time
                 );
                 markets.insert(
                     market_id.clone(),
-                    MarketWindow {
+                    TrackedMarket {
+                        matching_algorithm: market.matching_algorithm,
                         opening_time,
                         closing_time,
                         checked_until,
@@ -974,3 +992,7 @@ mod residual_conversion_tests;
 #[cfg(test)]
 #[path = "../../tests/connectors/order_books.rs"]
 mod order_book_tests;
+
+#[cfg(test)]
+#[path = "../../tests/connectors/markets.rs"]
+mod market_tests;

@@ -1,6 +1,7 @@
 use gsy_matching_engine::algorithms::PayAsClearPricing;
 use gsy_matching_engine::connectors::evm_connector::{
-    markets_due_for_clearing, match_order_books, partition_orders_by_market_slot, MarketWindow,
+    markets_due_for_clearing, match_markets, match_order_books, partition_orders_by_market_slot,
+    TrackedMarket,
 };
 use gsy_matching_engine::models::Order;
 use primitives::db_api_schema::orders::{OrderEnum, OrderStatus};
@@ -288,14 +289,16 @@ fn clearing_is_partial_when_energy_is_left_on_both_sides() {
 
 const OPENING: u64 = 1_700_000_100;
 
-fn market_windows(checked_until: u64) -> HashMap<String, MarketWindow> {
-    // Market 1 is open for 15 minutes, market 2 for two hours.
+fn market_windows(checked_until: u64) -> HashMap<String, TrackedMarket> {
+    // Two pay-as-clear markets: market 1 is open for 15 minutes, market 2 for
+    // two hours.
     [(1, 900), (2, 7200)]
         .into_iter()
         .map(|(market, duration)| {
             (
                 id(market),
-                MarketWindow {
+                TrackedMarket {
+                    matching_algorithm: MatchingAlgorithm::PayAsClear,
                     opening_time: OPENING,
                     closing_time: OPENING + duration,
                     checked_until,
@@ -305,6 +308,85 @@ fn market_windows(checked_until: u64) -> HashMap<String, MarketWindow> {
         .collect()
 }
 
+fn tracked_market(matching_algorithm: MatchingAlgorithm) -> TrackedMarket {
+    TrackedMarket {
+        matching_algorithm,
+        opening_time: OPENING,
+        closing_time: OPENING + 900,
+        checked_until: OPENING,
+    }
+}
+
+#[test]
+fn pay_as_bid_is_due_on_new_blocks_pay_as_clear_at_its_clearing_times_and_amm_never() {
+    let markets = HashMap::from([
+        (id(1), tracked_market(MatchingAlgorithm::PayAsBid)),
+        (id(2), tracked_market(MatchingAlgorithm::PayAsClear)),
+        (id(3), tracked_market(MatchingAlgorithm::AMM)),
+    ]);
+    let due = |now, block_interval_reached| {
+        markets_due_for_clearing(
+            &markets,
+            &ClearingSchedule::default(),
+            now,
+            block_interval_reached,
+        )
+    };
+
+    // The single clearing of the pay-as-clear market is at OPENING + 880.
+    assert!(due(OPENING + 100, false).is_empty());
+    assert_eq!(due(OPENING + 100, true), HashSet::from([id(1)]));
+    assert_eq!(due(OPENING + 880, false), HashSet::from([id(2)]));
+    assert_eq!(due(OPENING + 880, true), HashSet::from([id(1), id(2)]));
+    // Closed markets are never due.
+    assert!(due(OPENING + 900, true).is_empty());
+}
+
+#[test]
+fn mixed_books_use_their_markets_prices_and_skip_amm_and_unknown_markets() {
+    let order_books = partition_orders_by_market_slot(
+        (1..=4)
+            .map(|market| {
+                let mut bid = order(market, OrderEnum::Bid, market, 100);
+                bid.energy_rate = 20;
+                bid
+            })
+            .collect(),
+        (1..=4)
+            .map(|market| {
+                let mut offer = order(10 + market, OrderEnum::Offer, market, 100);
+                offer.energy_rate = 10;
+                // Surplus supply makes pay-as-clear use the marginal offer.
+                offer.energy = 2;
+                offer
+            })
+            .collect(),
+    )
+    .expect("partitioned orders should be valid");
+    // Market 4 is not tracked.
+    let markets = HashMap::from([
+        (id(1), tracked_market(MatchingAlgorithm::PayAsBid)),
+        (id(2), tracked_market(MatchingAlgorithm::PayAsClear)),
+        (id(3), tracked_market(MatchingAlgorithm::AMM)),
+    ]);
+
+    let matches = match_markets(order_books, &markets, PayAsClearPricing::MaxOffer).unwrap();
+    assert_eq!(matches.len(), 2);
+    let prices = matches
+        .into_iter()
+        .map(|market| {
+            assert_eq!(market.bid_offer_matches.len(), 1);
+            let trade = &market.bid_offer_matches[0];
+            assert_eq!(
+                market.clearing_result.clearing_price,
+                Some(trade.energy_rate)
+            );
+            (trade.market_id.clone(), trade.energy_rate)
+        })
+        .collect::<HashMap<_, _>>();
+    assert_eq!(prices, HashMap::from([(id(1), 20), (id(2), 10)]));
+}
+
 #[test]
 fn each_market_is_due_at_the_clearing_times_of_its_own_window() {
     let schedule = ClearingSchedule {
@@ -312,7 +394,7 @@ fn each_market_is_due_at_the_clearing_times_of_its_own_window() {
         final_clearing_lead_seconds: 20,
     };
     let due = |checked_until, now| {
-        markets_due_for_clearing(&market_windows(checked_until), &schedule, now)
+        markets_due_for_clearing(&market_windows(checked_until), &schedule, now, false)
     };
 
     assert!(due(OPENING, OPENING + 299).is_empty());
@@ -328,7 +410,7 @@ fn a_single_clearing_per_market_is_due_once_before_the_close() {
     let schedule = ClearingSchedule::default();
     let mut due_times = Vec::new();
     for now in OPENING + 1..OPENING + 7300 {
-        let due = markets_due_for_clearing(&market_windows(now - 1), &schedule, now);
+        let due = markets_due_for_clearing(&market_windows(now - 1), &schedule, now, false);
         due_times.extend(due.into_iter().map(|market_id| (market_id, now)));
     }
     due_times.sort();
@@ -345,8 +427,11 @@ fn a_closed_market_is_not_due() {
     let schedule = ClearingSchedule::default();
 
     assert_eq!(
-        markets_due_for_clearing(&market_windows(OPENING), &schedule, OPENING + 899),
+        markets_due_for_clearing(&market_windows(OPENING), &schedule, OPENING + 899, false),
         HashSet::from([id(1)])
     );
-    assert!(markets_due_for_clearing(&market_windows(OPENING), &schedule, OPENING + 900).is_empty());
+    assert!(
+        markets_due_for_clearing(&market_windows(OPENING), &schedule, OPENING + 900, false)
+            .is_empty()
+    );
 }

@@ -1,4 +1,102 @@
-use primitives::matching::ClearingSchedule;
+use primitives::matching::{
+    matching_block_interval, ClearingSchedule, MATCHING_ENGINE_BLOCK_INTERVAL,
+    PAY_AS_CLEAR_CLEARINGS_PER_MARKET, PAY_AS_CLEAR_FINAL_CLEARING_LEAD_SECONDS,
+};
+use std::env;
+use std::sync::Mutex;
+
+// The environment is shared by all tests of this binary.
+static ENV_LOCK: Mutex<()> = Mutex::new(());
+
+/// Runs `read` with only `variables` set.
+fn with_env<T>(variables: &[(&str, &str)], read: impl FnOnce() -> T) -> T {
+    let _guard = ENV_LOCK.lock().unwrap_or_else(|error| error.into_inner());
+    let names = [
+        MATCHING_ENGINE_BLOCK_INTERVAL,
+        PAY_AS_CLEAR_CLEARINGS_PER_MARKET,
+        PAY_AS_CLEAR_FINAL_CLEARING_LEAD_SECONDS,
+    ];
+    for name in names {
+        env::remove_var(name);
+    }
+    for (name, value) in variables {
+        env::set_var(name, value);
+    }
+    let value = read();
+    for name in names {
+        env::remove_var(name);
+    }
+    value
+}
+
+fn schedule_from_env(variables: &[(&str, &str)]) -> Result<ClearingSchedule, String> {
+    with_env(variables, ClearingSchedule::from_env)
+}
+
+#[test]
+fn pay_as_bid_markets_are_matched_every_4_blocks_unless_configured() {
+    for variables in [
+        vec![],
+        vec![(MATCHING_ENGINE_BLOCK_INTERVAL, "")],
+        vec![(MATCHING_ENGINE_BLOCK_INTERVAL, "0")],
+        vec![(MATCHING_ENGINE_BLOCK_INTERVAL, "four")],
+    ] {
+        assert_eq!(with_env(&variables, matching_block_interval), 4);
+    }
+    assert_eq!(
+        with_env(
+            &[(MATCHING_ENGINE_BLOCK_INTERVAL, "8")],
+            matching_block_interval
+        ),
+        8
+    );
+}
+
+#[test]
+fn the_schedule_defaults_to_one_clearing_20_seconds_before_the_close() {
+    for variables in [
+        vec![],
+        vec![
+            (PAY_AS_CLEAR_CLEARINGS_PER_MARKET, ""),
+            (PAY_AS_CLEAR_FINAL_CLEARING_LEAD_SECONDS, " "),
+        ],
+    ] {
+        assert_eq!(
+            schedule_from_env(&variables),
+            Ok(ClearingSchedule {
+                clearings_per_market: 1,
+                final_clearing_lead_seconds: 20,
+            })
+        );
+    }
+}
+
+#[test]
+fn the_schedule_is_read_from_its_variables() {
+    assert_eq!(
+        schedule_from_env(&[
+            (PAY_AS_CLEAR_CLEARINGS_PER_MARKET, "3"),
+            (PAY_AS_CLEAR_FINAL_CLEARING_LEAD_SECONDS, " 30 ")
+        ]),
+        Ok(ClearingSchedule {
+            clearings_per_market: 3,
+            final_clearing_lead_seconds: 30,
+        })
+    );
+}
+
+#[test]
+fn an_invalid_schedule_names_its_variable() {
+    for (name, value) in [
+        (PAY_AS_CLEAR_CLEARINGS_PER_MARKET, "0"),
+        (PAY_AS_CLEAR_CLEARINGS_PER_MARKET, "three"),
+        (PAY_AS_CLEAR_FINAL_CLEARING_LEAD_SECONDS, "0"),
+        (PAY_AS_CLEAR_FINAL_CLEARING_LEAD_SECONDS, "-1"),
+    ] {
+        let error = schedule_from_env(&[(name, value)]).unwrap_err();
+        assert!(error.starts_with(&format!("Invalid {name}")), "{error}");
+    }
+}
 
 // A quarter-hour boundary.
 const OPENING: u64 = 1_700_000_100;
