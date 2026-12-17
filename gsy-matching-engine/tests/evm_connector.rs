@@ -334,6 +334,7 @@ fn pay_as_bid_is_due_on_new_blocks_pay_as_clear_at_its_clearing_times_and_amm_ne
     };
 
     // The single clearing of the pay-as-clear market is at OPENING + 880.
+    assert!(due(OPENING - 1, true).is_empty());
     assert!(due(OPENING + 100, false).is_empty());
     assert_eq!(due(OPENING + 100, true), HashSet::from([id(1)]));
     assert_eq!(due(OPENING + 880, false), HashSet::from([id(2)]));

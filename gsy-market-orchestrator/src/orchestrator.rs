@@ -22,8 +22,6 @@ where
     C: MarketChainClient,
     S: CommunityProvider,
 {
-    info!("Configuration: {:?}", config);
-
     info!("Waiting for orchestrator account to be registered as an operator...");
     loop {
         match client.is_operator_registered().await {
@@ -35,10 +33,7 @@ where
                 warn!("Orchestrator account not yet registered. Retrying in 10 seconds...");
             }
             Err(e) => {
-                error!(
-                    "Error checking registration status: {:?}. Retrying in 10 seconds...",
-                    e
-                );
+                return Err(e.context("Cannot check orchestrator role on the RPC connection"));
             }
         }
         sleep(Duration::from_secs(10)).await;
@@ -50,6 +45,10 @@ where
         info!("-- Orchestrator Tick --");
         if let Err(e) = orchestrate_markets(&config, &client, &community_source).await {
             error!("An error occurred during orchestration tick: {:?}", e);
+            // A dead websocket cannot recover by repeating ticks on the same client.
+            // Leave storage-only failures to the next tick.
+            client.is_operator_registered().await.map_err(|rpc|
+                rpc.context("Orchestrator RPC unavailable after failed tick"))?;
         }
         sleep(interval).await;
     }
@@ -88,6 +87,7 @@ pub async fn orchestrate_markets_at<C>(
 where
     C: MarketChainClient + ?Sized,
 {
+    let tick_started = std::time::Instant::now();
     let look_ahead_horizon = now + (config.look_ahead_hours * 3600);
 
     info!(
@@ -174,7 +174,20 @@ where
         );
     }
     for batch in new_markets.chunks(config.market_creation_batch_size) {
-        client.create_markets(batch.to_vec()).await?;
+        // Earlier receipts or slow lookups can outlast a later market's window.
+        let submit_time = now.saturating_add(tick_started.elapsed().as_secs());
+        let still_open: Vec<_> = batch.iter().filter(|market| {
+            if market.closing_time > submit_time {
+                return true;
+            }
+            warn!(community = %bytes16_to_uuid_string(market.community_id),
+                market_type = market.market_type, delivery_slot = market.delivery_start_time,
+                "Missed market creation window; skipping closed market");
+            false
+        }).cloned().collect();
+        if !still_open.is_empty() {
+            client.create_markets(still_open).await?;
+        }
     }
 
     Ok(())

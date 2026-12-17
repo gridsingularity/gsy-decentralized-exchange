@@ -51,6 +51,18 @@ pub async fn init_trades(db: &DatabaseWrapper) -> Result<()> {
             .create_index(IndexModel::builder().keys(doc! {key: 1}).build())
             .await?;
     }
+    controller
+        .create_index(
+            IndexModel::builder()
+                .keys(doc! {"verification_pending": 1, "market_id": 1})
+                .options(
+                    IndexOptions::builder()
+                        .partial_filter_expression(doc! {"verification_pending": true})
+                        .build(),
+                )
+                .build(),
+        )
+        .await?;
     Ok(())
 }
 
@@ -94,7 +106,9 @@ impl TradeService {
         self.0
             .update_one(
                 identity,
-                doc! {"$setOnInsert": mongodb::bson::to_document(&trade)?},
+                // Missing means import-only. $min initializes true but preserves
+                // false if this match is replayed after DeliveryVerified.
+                doc! {"$setOnInsert": mongodb::bson::to_document(&trade)?, "$min": {"verification_pending": true}},
             )
             .upsert(true)
             .await
@@ -144,12 +158,17 @@ impl TradeService {
             }},
         )
         .await?;
-        let trade = self.0.find_one(doc! {"trade_uuid": trade_id}).await?;
+        let completed = self
+            .0
+            .update_one(
+                doc! {"trade_uuid": trade_id, "status": {"$in": [
+                    bson::to_bson(&TradeStatus::Executed)?, bson::to_bson(&TradeStatus::Penalized)?
+                ]}},
+                doc! {"$set": {"verification_pending": false}},
+            )
+            .await?;
         anyhow::ensure!(
-            trade.is_some_and(|trade| matches!(
-                trade.status,
-                TradeStatus::Executed | TradeStatus::Penalized
-            )),
+            completed.matched_count == 1,
             "Cannot complete missing or unconfirmed trade {}",
             trade_id
         );
@@ -189,8 +208,22 @@ impl TradeService {
         start_time: Option<DateTime<Utc>>,
         end_time: Option<DateTime<Utc>>,
     ) -> Result<Vec<DbTradeSchema>> {
+        self.query_trades(market_id, start_time, end_time, false)
+            .await
+    }
+
+    pub async fn query_trades(
+        &self,
+        market_id: Option<String>,
+        start_time: Option<DateTime<Utc>>,
+        end_time: Option<DateTime<Utc>>,
+        chain_only: bool,
+    ) -> Result<Vec<DbTradeSchema>> {
         super::pending_events::ensure_ready(&self.0, market_id.as_deref()).await?;
         let mut filter_params = doc! {};
+        if chain_only {
+            filter_params.insert("verification_pending", doc! {"$exists": true});
+        }
         if let Some(market_id) = market_id {
             filter_params.insert("market_id", market_id);
         } else if start_time.is_some() || end_time.is_some() {

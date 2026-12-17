@@ -4,9 +4,8 @@ use gsy_matching_engine::connectors::evm_subscribe;
 use gsy_matching_engine::utils::{Cli, Commands};
 use primitives::log::setup_logging;
 use primitives::matching::ClearingSchedule;
-use primitives::offchain_storage::{OffchainStorageClient, OffchainStorageTransport};
 use std::env;
-use std::{thread, time};
+use std::time::Duration;
 use tracing::{error, info};
 
 #[tokio::main]
@@ -57,12 +56,6 @@ async fn main() -> anyhow::Result<()> {
                 }
                 let clearing_schedule =
                     ClearingSchedule::from_env().unwrap_or_else(|error| panic!("{}", error));
-                let offchain_storage_client = OffchainStorageClient::new(
-                    OffchainStorageTransport::from_env(),
-                    offchain_storage_url.clone(),
-                    "EWDS_MATCHING_ENGINE_CLIENT_ID",
-                    "gsymatchingengine",
-                );
 
                 info!("Using off-chain storage URL: {}", offchain_storage_url);
                 info!("Matching each market with the matching algorithm of its market record");
@@ -73,43 +66,27 @@ async fn main() -> anyhow::Result<()> {
                     clearing_schedule.final_clearing_lead_seconds
                 );
 
-                if let Err(error) =
-                    evm_subscribe(
+                for attempt in 0..=cli.max_attempts {
+                    if attempt > 0 {
+                        tokio::time::sleep(Duration::from_secs(2)).await;
+                    }
+                    match evm_subscribe(
                         orderbook_url.clone(),
                         node_url.clone(),
                         trade_matching_address.clone(),
                         matching_engine_private_key.clone(),
-                        &offchain_storage_client,
                         pay_as_clear_pricing,
                         clearing_schedule,
                     )
-                    .await
-                {
-                    info!("Error - {:?}", error);
-                    let mut attempt: u8 = 1;
-                    while attempt <= cli.max_attempts {
-                        info!("Retrying...\nAttempt: {:}", attempt);
-                        let two_seconds = time::Duration::from_millis(2000);
-                        thread::sleep(two_seconds);
-                        if let Err(error) =
-                            evm_subscribe(
-                                orderbook_url.clone(),
-                                node_url.clone(),
-                                trade_matching_address.clone(),
-                                matching_engine_private_key.clone(),
-                                &offchain_storage_client,
-                                pay_as_clear_pricing,
-                                clearing_schedule,
-                            )
-                            .await
-                        {
-                            error!("Error - {:?}", error);
-                            attempt += 1;
-                        }
+                    .await {
+                        Ok(()) => break,
+                        Err(error) if attempt == cli.max_attempts => return Err(error),
+                        Err(error) => error!("Matcher disconnected; retrying: {error:#}"),
                     }
                 }
+                Ok::<(), anyhow::Error>(())
             }
-            .await
+            .await?
         }
     }
     Ok(())

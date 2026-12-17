@@ -14,29 +14,14 @@ fn market_id(market: u8) -> String {
     format!("00000000-0000-4000-8000-{market:012x}")
 }
 
-fn bid(market: u8) -> Order {
-    Order {
-        order_id: Uuid::new_v4().to_string(),
-        order_type: OrderEnum::Bid,
-        status: OrderStatus::Submitted,
-        market_id: market_id(market),
-        time_slot: CLOSING,
-        creation_time: OPENING,
-        energy: 1,
-        energy_rate: 1,
-        created_by: "alice".to_string(),
-        requirements: None,
-        attributes: None,
-    }
-}
-
 /// Open orders in `markets`.
-fn orders(markets: &[u8]) -> PreparedOrders {
-    PreparedOrders {
-        open_bids: markets.iter().map(|market| bid(*market)).collect(),
-        open_offers: Vec::new(),
-        by_order_id: HashMap::new(),
-    }
+async fn orders(markets: &[u8]) -> PreparedOrders {
+    let bids = markets.iter().map(|&id| {
+        let mut bid = order_book_tests::order(id, id, CLOSING, OrderEnum::Bid);
+        bid.updated_at = Some(epoch_to_datetime(OPENING).unwrap().to_rfc3339());
+        bid
+    });
+    prepare_market_orders(bids.collect()).await.unwrap()
 }
 
 fn client(server: &MockServer) -> OffchainStorageClient {
@@ -94,10 +79,11 @@ async fn discovery_tracks_the_algorithm_and_window_of_each_market() {
 
     discover_markets(
         &client(&server),
-        &orders(&[1, 2, 3]),
+        &orders(&[1, 2, 3]).await,
         &mut markets,
         &mut HashMap::new(),
         LAST_DISCOVERY,
+        LAST_DISCOVERY + 5,
     )
     .await;
 
@@ -128,6 +114,7 @@ async fn a_failed_lookup_does_not_skip_the_final_clearing() {
 
     let mut pending = HashMap::new();
     let final_round = CLOSING - 20;
+    let book = orders(&[1]).await;
     // A failed request, then no record (the mock server answers 404).
     Mock::given(method("GET"))
         .and(path("/market"))
@@ -137,19 +124,21 @@ async fn a_failed_lookup_does_not_skip_the_final_clearing() {
         .await;
     discover_markets(
         &client,
-        &orders(&[1]),
+        &book,
         &mut markets,
         &mut pending,
         final_round - 5,
+        final_round,
     )
     .await;
     assert!(markets.is_empty());
     discover_markets(
         &client,
-        &orders(&[1]),
+        &book,
         &mut markets,
         &mut pending,
         final_round,
+        final_round + 5,
     )
     .await;
     assert!(markets.is_empty());
@@ -159,10 +148,11 @@ async fn a_failed_lookup_does_not_skip_the_final_clearing() {
         .await;
     discover_markets(
         &client,
-        &orders(&[1]),
+        &book,
         &mut markets,
         &mut pending,
         final_round + 5,
+        final_round + 10,
     )
     .await;
     assert!(pending.is_empty());
@@ -177,6 +167,43 @@ async fn a_failed_lookup_does_not_skip_the_final_clearing() {
             final_round + 10,
             false
         ),
+        HashSet::from([market_id(1)])
+    );
+}
+
+#[tokio::test]
+async fn an_incomplete_market_stays_due_without_blocking_another_market() {
+    let server = MockServer::start().await;
+    let mut markets = HashMap::from([
+        (
+            market_id(1),
+            tracked(MatchingAlgorithm::PayAsClear, LAST_DISCOVERY),
+        ),
+        (
+            market_id(2),
+            tracked(MatchingAlgorithm::PayAsBid, LAST_DISCOVERY),
+        ),
+    ]);
+    let mut book = orders(&[2]).await;
+    book.incomplete_markets.insert(market_id(1));
+    let now = CLOSING - 10;
+    discover_markets(
+        &client(&server),
+        &book,
+        &mut markets,
+        &mut HashMap::new(),
+        LAST_DISCOVERY,
+        now,
+    )
+    .await;
+    let schedule = ClearingSchedule::default();
+    let due = markets_due_for_clearing(&markets, &schedule, now, true);
+    assert_eq!(
+        book.retain_open_markets(due, &markets, now),
+        HashSet::from([market_id(2)])
+    );
+    assert_eq!(
+        markets_due_for_clearing(&markets, &schedule, now + 1, false),
         HashSet::from([market_id(1)])
     );
 }
@@ -198,18 +225,20 @@ async fn a_tracked_market_is_not_fetched_again_and_is_dropped_without_open_order
     let mut pending = HashMap::new();
     discover_markets(
         &client,
-        &orders(&[1, 2]),
+        &orders(&[1, 2]).await,
         &mut markets,
         &mut pending,
         LAST_DISCOVERY,
+        LAST_DISCOVERY + 5,
     )
     .await;
     discover_markets(
         &client,
-        &orders(&[1]),
+        &orders(&[1]).await,
         &mut markets,
         &mut pending,
         LAST_DISCOVERY + 5,
+        LAST_DISCOVERY + 10,
     )
     .await;
 

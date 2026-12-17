@@ -5,7 +5,8 @@
 # configured below.
 #
 # Usage:
-#   ./ewds_channel_topic_handler.sh                  create missing topics, create or update all channels
+#   ./ewds_channel_topic_handler.sh                  configure the normal and E2E resources
+#   ./ewds_channel_topic_handler.sh --replay-only    configure only the replay probe resources
 #   ./ewds_channel_topic_handler.sh --channel FQCN   limit to one channel (repeatable)
 #
 # Environment:
@@ -32,6 +33,7 @@ clearingResultsQuery
 marketsQuery
 facilitiesQuery
 facilitiesValidate
+recoverySync
 guaranteesOfOriginQuery
 idsQuery
 communitiesQuery
@@ -42,6 +44,7 @@ clearingResultsQueryTest
 marketsQueryTest
 facilitiesQueryTest
 facilitiesValidateTest
+recoverySyncTest
 guaranteesOfOriginQueryTest
 idsQueryTest
 communitiesQueryTest
@@ -75,19 +78,26 @@ gsy.intelligent.events.pub
 gsy.intelligent.events.sub
 "
 
+REPLAY_TOPICS="replayPrimaryTest replaySecondaryTest"
+REPLAY_ONLY=false
 SELECTED_CHANNELS=""
 while [ $# -gt 0 ]; do
   case "$1" in
+    --replay-only) REPLAY_ONLY=true ;;
     --channel)
       [ $# -ge 2 ] || { echo "--channel needs an FQCN" >&2; exit 2; }
       SELECTED_CHANNELS="$SELECTED_CHANNELS $2"
       shift
       ;;
-    -h|--help) sed -n '2,18p' "$0"; exit 0 ;;
+    -h|--help) sed -n '2,/^$/p' "$0"; exit 0 ;;
     *) echo "Unknown argument: $1" >&2; exit 2 ;;
   esac
   shift
 done
+
+if [ "$REPLAY_ONLY" = true ]; then
+  CHANNELS="gsy.intelligent.replay.pub gsy.intelligent.replay.sub"
+fi
 
 if [ -n "$SELECTED_CHANNELS" ]; then
   for CHANNEL in $SELECTED_CHANNELS; do
@@ -179,7 +189,7 @@ channel_exists() {
   return $EXISTS
 }
 
-# 1. Create missing topics (request + response + event)
+# 1. Create missing topics for the selected mode.
 api GET "/topics?owner=$OWNER&limit=200"
 EXISTING_TOPICS=$(python3 -c '
 import json, sys
@@ -189,7 +199,9 @@ print("\n".join(r.get("name", "") for r in records))
 ' "$RESP")
 
 MISSING_TOPICS=""
-for TOPIC in $REQUEST_TOPICS $RESPONSE_TOPICS $EVENT_TOPICS; do
+TOPICS="$REQUEST_TOPICS $RESPONSE_TOPICS $EVENT_TOPICS"
+if [ "$REPLAY_ONLY" = true ]; then TOPICS="$REPLAY_TOPICS"; fi
+for TOPIC in $TOPICS; do
   if ! echo "$EXISTING_TOPICS" | grep -qx "$TOPIC"; then
     MISSING_TOPICS="$MISSING_TOPICS $TOPIC"
   fi
@@ -220,12 +232,13 @@ FIRST=true
 for CHANNEL in $CHANNELS; do
   TYPE="${CHANNEL##*.}"
 
-  # 3rd part of the name decides request vs response vs events channel
+  # The third part of the FQCN selects the channel's topic list.
   KIND=$(echo "$CHANNEL" | cut -d. -f3)
   case "$KIND" in
     request*) TOPICS_JSON="$REQUEST_TOPICS_JSON" ;;
     response*) TOPICS_JSON="$RESPONSE_TOPICS_JSON" ;;
     event*) TOPICS_JSON="$EVENT_TOPICS_JSON" ;;
+    replay) TOPICS_JSON=$(build_topics_json "$REPLAY_TOPICS") ;;
     *) echo "Unknown channel kind for $CHANNEL, skipping"; continue ;;
   esac
 

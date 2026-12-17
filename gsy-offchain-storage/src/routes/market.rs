@@ -9,6 +9,8 @@ use serde::Deserialize;
 
 #[derive(Deserialize)]
 pub struct MarketsQuery {
+    #[serde(default)]
+    verification_pending: bool,
     market_id: Option<String>,
     community_id: Option<String>,
     start_time: Option<String>,
@@ -101,10 +103,10 @@ pub async fn get_markets(db: DbRef, params: Query<MarketsQuery>) -> impl Respond
     match db
         .get_ref()
         .markets()
-        .filter(market_id, community_id, start_time, end_time)
+        .query_markets(market_id, community_id, start_time, end_time, params.verification_pending)
         .await
     {
-        Ok(markets) if markets.is_empty() => HttpResponse::NotFound().finish(),
+        Ok(markets) if markets.is_empty() && !params.verification_pending => HttpResponse::NotFound().finish(),
         Ok(markets) => market_json(
             markets
                 .into_iter()
