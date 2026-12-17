@@ -2,7 +2,7 @@ use crate::helpers::stored;
 use crate::evm_integration::{
     expected_market, new_market_event, register_market_community, MARKET_COMMUNITY,
 };
-use crate::ewds_handler::{mock_gateway, test_config};
+use crate::ewds_handler::{mock_gateway, spawn_inbox, test_config};
 use crate::helpers::{stop_app, ts};
 use chrono::{DateTime, Utc};
 use ethers::contract::LogMeta;
@@ -13,10 +13,8 @@ use gsy_ethers_listener::{
 };
 use gsy_offchain_storage::db::DatabaseWrapper;
 use gsy_offchain_storage::evm_handler::OffchainStorageEvmHandler;
-use gsy_offchain_storage::ewds_event_handler::{
-    handle_event, start_ewds_event_subscriber, EwdsEventPublisher,
-};
-use gsy_offchain_storage::ewds_handler::{handle_request, EwdsHandlerConfig};
+use gsy_offchain_storage::ewds_event_handler::{handle_event, EwdsEventPublisher};
+use gsy_offchain_storage::ewds_handler::{handle_request, start_ewds_inbox, EwdsHandlerConfig};
 use mongodb::bson::doc;
 use primitives::db_api_schema::grid_topology::{EnergyCommunitySchema, FacilitySchema, SiteSchema};
 use primitives::db_api_schema::orders::OrderStatus;
@@ -214,6 +212,7 @@ async fn assert_trade_status_event(
         &app.db_wrapper,
         &config.ewds_client(),
         &config,
+        "gsy.pub",
         EwdsRequestEnvelope {
             request_id: "status-query".into(),
             operation: EwdsOperation::TradesQuery,
@@ -559,14 +558,9 @@ async fn publish_does_not_retry_or_panic_when_gateway_rejects_event() {
 }
 
 #[test]
-fn handler_config_defaults_to_the_events_channels() {
+fn handler_config_defaults_to_the_event_topics() {
     let config = EwdsHandlerConfig::from_env();
     for (env_key, actual, expected) in [
-        (
-            "EWDS_EVENT_SUBSCRIBE_FQCN",
-            config.event_subscribe_fqcn.as_str(),
-            "gsy.intelligent.events.sub",
-        ),
         (
             "EWDS_TRADE_EVENT_TOPIC",
             config.event_topic(EwdsEventType::Trade),
@@ -1980,8 +1974,24 @@ async fn event_subscriber_skips_bad_messages_and_saves_the_next_one() {
         json!([facility_json("facility-1", "owner-1")]),
     );
     Mock::given(method("GET"))
+        .and(path("/api/v2/channels"))
+        .respond_with(ResponseTemplate::new(200).set_body_json(json!([{
+            "fqcn": "hslu.sub",
+            "type": "sub",
+            "conditions": {
+                "dids": ["did:ethr:ewc:0x1111111111111111111111111111111111111111"],
+                "topics": [
+                    {"topicName": "facilityEvent", "owner": "test.owner"},
+                    {"topicName": "siteEvent", "owner": "test.owner"},
+                ],
+            },
+        }])))
+        .mount(&server)
+        .await;
+    Mock::given(method("GET"))
         .and(path("/api/v2/messages"))
-        .and(query_param("fqcn", "gsy.events.sub"))
+        .and(query_param("fqcn", "hslu.sub"))
+        .and(query_param("clientId", "gsyoffchainstoragehslusub"))
         .and(query_param_is_missing("topicName"))
         .respond_with(ResponseTemplate::new(200).set_body_json(json!([
             {"topicName": "facilityEvent", "payload": "not an event"},
@@ -1997,9 +2007,12 @@ async fn event_subscriber_skips_bad_messages_and_saves_the_next_one() {
         .mount(&server)
         .await;
 
-    let subscriber = tokio::spawn(start_ewds_event_subscriber(
+    // The inbox reads the channels from the gateway.
+    let config = test_config(server.uri());
+    let subscriber = tokio::spawn(start_ewds_inbox(
         app.db_wrapper.clone(),
-        test_config(server.uri()),
+        config.clone(),
+        config.ewds_client(),
     ));
     let mut facilities = Vec::new();
     for _ in 0..100 {
@@ -2014,5 +2027,121 @@ async fn event_subscriber_skips_bad_messages_and_saves_the_next_one() {
     assert_eq!(facilities, vec![facility("facility-1", "owner-1")]);
     assert!(stored(app.db_wrapper.sites()).await.is_empty());
 
+    stop_app(app).await;
+}
+
+#[tokio::test]
+async fn a_pilot_channel_that_cannot_be_read_does_not_hold_up_the_others() {
+    let app = init_app().await;
+    let server = MockServer::start().await;
+    Mock::given(method("GET"))
+        .and(path("/api/v2/messages"))
+        .and(query_param("fqcn", "hslu.sub"))
+        .respond_with(ResponseTemplate::new(500).set_body_string("broker unavailable"))
+        .mount(&server)
+        .await;
+    let facility_event = event(
+        EwdsEventType::Facility,
+        "aem-event",
+        json!([facility_json("aem-facility", "owner-1")]),
+    );
+    Mock::given(method("GET"))
+        .and(path("/api/v2/messages"))
+        .and(query_param("fqcn", "aem.sub"))
+        .respond_with(ResponseTemplate::new(200).set_body_json(json!([{
+            "topicName": "facilityEvent",
+            "topicOwner": "test.owner",
+            "payload": serde_json::to_string(&facility_event).unwrap(),
+        }])))
+        .up_to_n_times(1)
+        .mount(&server)
+        .await;
+    Mock::given(method("GET"))
+        .and(path("/api/v2/messages"))
+        .respond_with(ResponseTemplate::new(200).set_body_json(json!([])))
+        .with_priority(10)
+        .mount(&server)
+        .await;
+
+    let inbox = spawn_inbox(&app.db_wrapper, test_config(server.uri()));
+    let mut facilities = Vec::new();
+    for _ in 0..100 {
+        facilities = stored(app.db_wrapper.facilities()).await;
+        if !facilities.is_empty() {
+            break;
+        }
+        tokio::time::sleep(Duration::from_millis(50)).await;
+    }
+    inbox.abort();
+
+    assert_eq!(facilities, vec![facility("aem-facility", "owner-1")]);
+    let hslu_polls = server
+        .received_requests()
+        .await
+        .unwrap()
+        .iter()
+        .filter(|request| {
+            request
+                .url
+                .query_pairs()
+                .any(|(key, value)| key == "fqcn" && value == "hslu.sub")
+        })
+        .count();
+    assert!(hslu_polls >= 1, "hslu.sub was never polled");
+    stop_app(app).await;
+}
+
+#[tokio::test]
+async fn events_from_every_pilot_channel_are_stored() {
+    let app = init_app().await;
+    let server = MockServer::start().await;
+    for (pilot, facility_id) in [("hslu", "hslu-facility"), ("aem", "aem-facility")] {
+        let facility_event = event(
+            EwdsEventType::Facility,
+            &format!("{}-event", pilot),
+            json!([facility_json(facility_id, "owner-1")]),
+        );
+        Mock::given(method("GET"))
+            .and(path("/api/v2/messages"))
+            .and(query_param("fqcn", format!("{}.sub", pilot)))
+            .and(query_param(
+                "clientId",
+                format!("gsyoffchainstorage{}sub", pilot),
+            ))
+            .respond_with(ResponseTemplate::new(200).set_body_json(json!([{
+                "topicName": "facilityEvent",
+                "topicOwner": "test.owner",
+                "payload": serde_json::to_string(&facility_event).unwrap(),
+            }])))
+            .up_to_n_times(1)
+            .mount(&server)
+            .await;
+    }
+    Mock::given(method("GET"))
+        .and(path("/api/v2/messages"))
+        .respond_with(ResponseTemplate::new(200).set_body_json(json!([])))
+        .with_priority(10)
+        .mount(&server)
+        .await;
+
+    let inbox = spawn_inbox(&app.db_wrapper, test_config(server.uri()));
+    let mut facilities = Vec::new();
+    for _ in 0..100 {
+        facilities = stored(app.db_wrapper.facilities()).await;
+        if facilities.len() >= 2 {
+            break;
+        }
+        tokio::time::sleep(Duration::from_millis(50)).await;
+    }
+    inbox.abort();
+
+    facilities.sort_by(|a, b| a.facility_id.cmp(&b.facility_id));
+    assert_eq!(
+        facilities,
+        vec![
+            facility("aem-facility", "owner-1"),
+            facility("hslu-facility", "owner-1"),
+        ]
+    );
     stop_app(app).await;
 }

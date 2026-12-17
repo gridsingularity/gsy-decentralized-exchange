@@ -72,8 +72,9 @@ MONGO_DB = "offchain_storage"
 
 EWDS_TOPIC_OWNER = "integration.apps.intelligent.auth.ewc"
 EWDS_TOPIC_VERSION = "1.0.0"
-EWDS_REQUEST_FQCN = "gsy.intelligent.requests.pub"
-EWDS_RESPONSE_FQCN = "gsy.intelligent.responses.sub"
+# GSY's own channel pair, on which the services query the off-chain storage.
+EWDS_REQUEST_FQCN = "gsy.pub"
+EWDS_RESPONSE_FQCN = "gsy.sub"
 EWDS_REQUEST_TOPIC = "tradesQuery"
 EWDS_RESPONSE_TOPIC = "tradesQueryResponse"
 EWDS_CLIENT_ID = "gsyseedvalidator" + EWDS_RESPONSE_TOPIC

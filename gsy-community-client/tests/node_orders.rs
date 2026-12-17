@@ -433,16 +433,33 @@ async fn forecast_validation_and_rejection_notifications_work_over_ewds() {
         })
         .mount(&gateway)
         .await;
-    Mock::given(method("GET"))
-        .and(path("/api/v2/channels"))
-        .respond_with(ResponseTemplate::new(200).set_body_json(json!([{
-            "fqcn": "fos.pub",
-            "type": "pub",
+    // The queries go on GSY's own pair, the rejections to TUM.
+    let channel = |fqcn: &str, channel_type: &str, topics: &[&str]| {
+        json!({
+            "fqcn": fqcn,
+            "type": channel_type,
             "conditions": {
                 "dids": ["did:ethr:ewc:0x1111111111111111111111111111111111111111"],
-                "topics": [{"topicName": "orderEvent", "owner": "integration.apps.intelligent.auth.ewc"}],
+                "topics": topics
+                    .iter()
+                    .map(|topic| json!({"topicName": topic, "owner": "integration.apps.intelligent.auth.ewc"}))
+                    .collect::<Vec<_>>(),
             },
-        }])))
+        })
+    };
+    let queries = [
+        "facilitiesQuery",
+        "facilitiesQueryResponse",
+        "facilitiesValidate",
+        "facilitiesValidateResponse",
+    ];
+    Mock::given(method("GET"))
+        .and(path("/api/v2/channels"))
+        .respond_with(ResponseTemplate::new(200).set_body_json(json!([
+            channel("fos.pub", "pub", &["orderEvent"]),
+            channel("gsy.pub", "pub", &queries),
+            channel("gsy.sub", "sub", &queries),
+        ])))
         .mount(&gateway)
         .await;
     let previous_gateway = std::env::var("EWDS_GATEWAY_URL").ok();
@@ -473,6 +490,12 @@ async fn forecast_validation_and_rejection_notifications_work_over_ewds() {
     let requests = gateway.received_requests().await.unwrap();
     let paths = ["/api/v2/messages", "/api/v2/channels"];
     assert!(requests.iter().all(|request| paths.contains(&request.url.path())));
+    // The queries and the rejections share one EWDS client, so the batch reads the channels once.
+    let channel_reads = requests
+        .iter()
+        .filter(|request| request.url.path() == "/api/v2/channels")
+        .count();
+    assert_eq!(channel_reads, 1);
     let notifications: Vec<Value> = requests
         .iter()
         .filter(|request| request.method == "POST")

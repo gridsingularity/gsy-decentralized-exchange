@@ -21,6 +21,7 @@ async fn validate_via_ewds(db: &DatabaseWrapper, payload: Value) -> Value {
         db,
         &config.ewds_client(),
         &config,
+        "gsy.pub",
         EwdsRequestEnvelope {
             request_id: "validation-test".to_string(),
             operation: EwdsOperation::FacilitiesValidate,

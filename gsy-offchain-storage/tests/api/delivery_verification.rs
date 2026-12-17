@@ -11,7 +11,7 @@ use gsy_execution_engine::{
     connectors::evm_connector::complete_delivery_verification,
     primitives::penalty_calculator::DeliveryVerification,
     primitives::penalty_policy::PenaltyPolicy,
-    services::execution_orchestrator::run_execution_cycle,
+    services::execution_orchestrator::{offchain_storage_client, run_execution_cycle},
 };
 use gsy_offchain_storage::{
     db::measurements_service::insert_measurements, evm_handler::OffchainStorageEvmHandler,
@@ -294,7 +294,7 @@ async fn delivery_verification_runs_through_real_contracts_engine_and_storage() 
     // but keep the slot pending until the last measurement arrives.
     assert_eq!(
         run_execution_cycle(
-            &app.address,
+            &offchain_storage_client(&app.address),
             &endpoint,
             &address,
             &private_key,
@@ -308,7 +308,13 @@ async fn delivery_verification_runs_through_real_contracts_engine_and_storage() 
     insert_measurements(&app.db_wrapper, &measurements[..2]).await?;
     // Buyers alone cannot complete either side of a trade.
     run_execution_cycle(
-        &app.address, &endpoint, &address, &private_key, slot, 1800, policy,
+        &offchain_storage_client(&app.address),
+        &endpoint,
+        &address,
+        &private_key,
+        slot,
+        1800,
+        policy,
     )
     .await?;
     assert!(app
@@ -327,7 +333,7 @@ async fn delivery_verification_runs_through_real_contracts_engine_and_storage() 
     insert_measurements(&app.db_wrapper, &seller_measurements[..2]).await?;
     assert_eq!(
         run_execution_cycle(
-            &app.address,
+            &offchain_storage_client(&app.address),
             &endpoint,
             &address,
             &private_key,
@@ -365,7 +371,13 @@ async fn delivery_verification_runs_through_real_contracts_engine_and_storage() 
     insert_measurements(&app.db_wrapper, &seller_measurements[2..]).await?;
     assert_eq!(
         run_execution_cycle(
-            &app.address, &endpoint, &address, &private_key, slot, 1800, policy,
+            &offchain_storage_client(&app.address),
+            &endpoint,
+            &address,
+            &private_key,
+            slot,
+            1800,
+            policy,
         )
         .await?,
         0
@@ -424,7 +436,7 @@ async fn delivery_verification_runs_through_real_contracts_engine_and_storage() 
     insert_measurements(&app.db_wrapper, &measurements[2..]).await?;
     assert_eq!(
         run_execution_cycle(
-            &app.address,
+            &offchain_storage_client(&app.address),
             &endpoint,
             &address,
             &private_key,
@@ -549,7 +561,7 @@ async fn delivery_verification_runs_through_real_contracts_engine_and_storage() 
     assert_eq!(client.get_block_number().await?, before_block); // no duplicate transaction
     assert_eq!(
         run_execution_cycle(
-            &app.address,
+            &offchain_storage_client(&app.address),
             &endpoint,
             &address,
             &private_key,
@@ -746,7 +758,7 @@ async fn delivery_verification_allocates_net_slot_penalties_without_recharging_c
         .await?;
         assert_eq!(
             run_execution_cycle(
-                &app.address,
+                &offchain_storage_client(&app.address),
                 &endpoint,
                 &address,
                 &private_key,
@@ -806,7 +818,7 @@ async fn delivery_verification_allocates_net_slot_penalties_without_recharging_c
         // Repeating while C and D are missing must not charge A again.
         let block = client.get_block_number().await?;
         run_execution_cycle(
-            &app.address,
+            &offchain_storage_client(&app.address),
             &endpoint,
             &address,
             &private_key,
@@ -824,7 +836,7 @@ async fn delivery_verification_allocates_net_slot_penalties_without_recharging_c
         )
         .await?;
         run_execution_cycle(
-            &app.address,
+            &offchain_storage_client(&app.address),
             &endpoint,
             &address,
             &private_key,
@@ -934,7 +946,7 @@ async fn delivery_verification_allocates_net_slot_penalties_without_recharging_c
         );
         let block = client.get_block_number().await?;
         run_execution_cycle(
-            &app.address,
+            &offchain_storage_client(&app.address),
             &endpoint,
             &address,
             &private_key,

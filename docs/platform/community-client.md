@@ -63,10 +63,11 @@ zero-value sentinels.
 
 ## Order Events
 
-When `EWDS_ENABLE_HANDLER` is on, the binary polls `EWDS_EVENT_SUBSCRIBE_FQCN`
-and handles only the `order.event` messages of the `newOrdersEvent` topic
-(`EWDS_ORDER_EVENT_TOPIC`); messages of the other topics on
-the channel are dropped. For every event it:
+When `EWDS_ENABLE_HANDLER` is on, the binary polls every sub channel that carries
+the `newOrdersEvent` topic (`EWDS_ORDER_EVENT_TOPIC`), which is TUM's `fos.sub`,
+and handles only its `order.event` messages; messages of the other topics on
+the channel are dropped (see
+[Channels](ewds-integration.md#channels)). For every event it:
 
 1. parses and checks all orders (UUIDv4 `orderId` and `marketId`,
    `orderStatus` `submitted`, `quantity` above 0, `priceLimit` 0 or more);
@@ -155,12 +156,13 @@ the role is restored, FOS can resubmit the same order ID; no rejected DB order e
   startup and by forecast order creation; missing/malformed values fail before submission.
 - `EWDS_ENABLE_HANDLER`: starts the order event subscriber
 - `EWDS_COMMUNITY_CLIENT_ID` (default `gsycommunityclient`): EWDS client ID.
-  The events channel is polled as `<id>events`; topology and validation queries over EWDS
-  poll their response topic as `<id><responseTopic>`.
+  Each sub channel is polled as `<id><channel>` (`gsycommunityclientfossub`); topology and
+  validation queries over EWDS poll their response topic as `<id><responseTopic>`.
 - `EWDS_ORDER_EVENT_TOPIC` (default `newOrdersEvent`), `EWDS_ORDER_STATUS_EVENT_TOPIC`
-  (default `orderEvent`, for rejections), `EWDS_EVENT_SUBSCRIBE_FQCN`,
-  `EWDS_EVENT_BATCH_SIZE` (default 100), `EWDS_EVENT_POLL_INTERVAL_MS`
-  (default 1 000 ms), `EWDS_EVENT_HANDLE_ATTEMPTS`
+  (default `orderEvent`, for rejections),
+  `EWDS_EVENT_BATCH_SIZE` (default 100), `EWDS_POLL_INTERVALS` (`newOrdersEvent`
+  defaults to 1 s, see [Poll Intervals](ewds-integration.md#poll-intervals)),
+  `EWDS_EVENT_HANDLE_ATTEMPTS`
   (default 8), `EWDS_EVENT_RETRY_DELAY_MS` (default 2 000 ms) and the shared
   EWDS gateway settings
 - `OFFCHAIN_STORAGE_TRANSPORT` / `OFFCHAIN_STORAGE_URL` for topology and eligibility queries

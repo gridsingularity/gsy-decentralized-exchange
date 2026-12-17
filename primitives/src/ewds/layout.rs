@@ -11,7 +11,7 @@ use super::dto::{EwdsChannelDto, EwdsChannelType};
 use super::{ewds_rate_limit_backoff_ms, format_response_body, EwdsTopicPair};
 use anyhow::{anyhow, bail, Result};
 use tokio::time::{sleep, Duration};
-use tracing::{error, info, warn};
+use tracing::{error, warn};
 
 #[derive(Debug, Clone, Default, PartialEq, Eq)]
 pub struct EwdsChannelLayout {
@@ -29,14 +29,7 @@ impl EwdsChannelLayout {
         let mut attempt = 0u32;
         loop {
             match fetch_channels(&client, &url).await {
-                Ok(channels) => {
-                    let layout = Self::new(channels, topic_owner);
-                    info!(
-                        "Read {} EWDS channels from the gateway",
-                        layout.channels.len()
-                    );
-                    return layout;
-                }
+                Ok(channels) => return Self::new(channels, topic_owner),
                 Err(error) => {
                     let delay_ms = ewds_rate_limit_backoff_ms(attempt);
                     warn!(

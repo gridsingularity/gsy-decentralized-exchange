@@ -229,9 +229,8 @@ only matching community metadata. Shared read conversions do not validate it.
 
 When `EWDS_ENABLE_HANDLER=true`, the same community collection is available
 through the `communities.query` request/reply operation.
-The off-chain storage then also stores the measurements, facilities, sites and
-communities that other systems publish on the EWDS events channel, in
-the same collections (see
+The off-chain storage then also stores the facilities, sites and communities
+that the pilots send on their EWDS channels, in the same collections (see
 [Inbound Events](ewds-integration.md#inbound-events)).
 
 ## Order Expiry
@@ -359,7 +358,10 @@ Key env variables:
 - `DATABASE_*`
 - `EWDS_ENABLE_HANDLER`
 - `EWDS_COMMUNITIES_REQUEST_TOPIC`
-- `EWDS_EVENT_SUBSCRIBE_FQCN`
+- `EWDS_POLL_INTERVALS` (`blooo.sub=30s` in the compose files; see
+  [Poll Intervals](ewds-integration.md#poll-intervals))
+- `EWDS_HANDLER_BATCH_SIZE` (default 100): the most messages one poll of a sub
+  channel fetches
 - `EWDS_TRADE_EVENT_TOPIC`, `EWDS_CLEARING_RESULT_EVENT_TOPIC`,
   `EWDS_MARKET_EVENT_TOPIC`, `EWDS_ORDER_STATUS_EVENT_TOPIC` (published events)
 - `EWDS_MEASUREMENTS_EVENT_TOPIC`, `EWDS_FACILITY_EVENT_TOPIC`,

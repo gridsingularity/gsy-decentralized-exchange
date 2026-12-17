@@ -72,7 +72,9 @@ A single Intelligent EWDS instance is used as inter-service communication backbo
 EWF-confirmed namespace/channel model:
 
 - Topic owner namespace: `integration.apps.intelligent.auth.ewc`
-- Local Client Gateway channels: managed by us in our gateway, with separate publish/subscribe FQCNs because internal channel names must be unique
+- Local Client Gateway channels: managed by us in our gateway. Each partner
+  has its own publish/subscribe pair, restricted to the partner's DID (see
+  [Channels](#channels)).
 - Topic layout: multiple request/response topics can be associated with the same channel
 
 Each service:
@@ -92,8 +94,8 @@ Each service:
 | `markets.query` over `marketsQuery` / `marketsQueryResponse` | community client or e2e runner | off-chain storage service | off-chain storage service | requester | `GET /markets` |
 | `ids.query` over `idsQuery` / `idsQueryResponse` | requester service | off-chain storage service | off-chain storage service | requester | `POST /ids` (get-or-create) |
 | `facilities.validate` over `facilitiesValidate` / `facilitiesValidateResponse` | requester service | off-chain storage service | off-chain storage service | requester | `POST /facilities/validate` (read-only) |
-| `community.event` over `community` | other systems or e2e runner | off-chain storage service | none | none | `POST /communities` |
-| `order.event` over `order` | FOS or e2e runner | community client | none | none | none (the community client calls `OrderRegistry.placeOrder`) |
+| `community.event` over `communityEvent` | pilots or e2e runner | off-chain storage service | none | none | `POST /communities` |
+| `order.event` over `newOrdersEvent` | FOS or e2e runner | community client | none | none | none (the community client calls `OrderRegistry.placeOrder`) |
 | `communities.query` over `communitiesQuery` / `communitiesQueryResponse` | market orchestrator | off-chain storage service | off-chain storage service | market orchestrator | `GET /communities` |
 | `forecasts.upsert` | community client | off-chain storage service | none | none | `POST /measurement-points` + `POST /timeseries` |
 | `measurements.upsert` | community client | off-chain storage service | none | none | `POST /measurement-points` + `POST /timeseries` |
@@ -106,24 +108,56 @@ Each service:
 > go over the REST compatibility path. Communities are written over EWDS with
 > the `community.event` (see [Inbound Events](#inbound-events)).
 
-| Local channel FQCN | Gateway type | Attached topics | Default env var |
-|---|---|---|---|
-| `gsy.intelligent.requests.pub` | Publish | `ordersQuery`, `tradesQuery`, `measurementsQuery`, `clearingResultsQuery`, `marketsQuery`, `idsQuery`, `communitiesQuery` | `EWDS_REQUEST_PUBLISH_FQCN` |
-| `gsy.intelligent.requests.sub` | Subscribe | `ordersQuery`, `tradesQuery`, `measurementsQuery`, `clearingResultsQuery`, `marketsQuery`, `idsQuery`, `communitiesQuery` | `EWDS_REQUEST_SUBSCRIBE_FQCN` |
-| `gsy.intelligent.responses.pub` | Publish | `ordersQueryResponse`, `tradesQueryResponse`, `measurementsQueryResponse`, `clearingResultsQueryResponse`, `marketsQueryResponse`, `idsQueryResponse`, `communitiesQueryResponse` | `EWDS_RESPONSE_PUBLISH_FQCN` |
-| `gsy.intelligent.responses.sub` | Subscribe | `ordersQueryResponse`, `tradesQueryResponse`, `measurementsQueryResponse`, `clearingResultsQueryResponse`, `marketsQueryResponse`, `idsQueryResponse`, `communitiesQueryResponse` | `EWDS_RESPONSE_SUBSCRIBE_FQCN` |
-| `gsy.intelligent.events.pub` | Publish | `trade`, `clearingResult`, `market`, `measurements`, `facility`, `site`, `community`, `order` | none: events go to every publish channel that carries their topic |
-| `gsy.intelligent.events.sub` | Subscribe | `trade`, `clearingResult`, `market`, `measurements`, `facility`, `site`, `community`, `order` | `EWDS_EVENT_SUBSCRIBE_FQCN` |
+### Channels
 
-Facility validation additionally requires `facilitiesValidate` on both request
-channels and `facilitiesValidateResponse` on both response channels, using the
-configured `EWDS_TOPIC_OWNER`. Their topic schemas are
-`int.facilities.validate.request.v1.json` and
-`int.facilities.validate.response.v1.json`. The topic setup script includes
-these names and their test equivalents; register the schemas in the gateway.
-Compose E2E uses `facilitiesValidateTest` / `facilitiesValidateTestResponse`;
-these must also be associated with the corresponding channels before EWDS runs.
-Override names through `EWDS_FACILITIES_VALIDATION_REQUEST_TOPIC` and
+Each partner has one channel pair, restricted to the partner's DID:
+
+- `X.sub` carries what the partner sends to GSY, and accepts messages only
+  from the partner's DID. The services therefore don't check the sender: the
+  channel names it.
+- `X.pub` carries what GSY sends to the partner, so a partner receives only
+  its own answers and the events meant for it.
+- The `gsy` pair is restricted to GSY's own DID. It carries GSY's internal
+  requests and their responses on both channels: a service publishes
+  `ordersQuery` on `gsy.pub`, the off-chain storage reads it on `gsy.sub` and
+  answers on `gsy.pub`, and the service reads `ordersQueryResponse` on
+  `gsy.sub`.
+
+The channels are defined in the "GSY" tab of the shared *EWDS CGW Channel
+Configurations* workbook, which `scripts/ewds_channels.py` applies to the
+gateway (see [Per-Partner Channels from the
+Sheet](../setup/docker.md#per-partner-channels-from-the-sheet)). The repo copy
+of that tab, `scripts/ewds_channels.xlsx`, is the place to look up which
+channel carries which topic.
+
+The services hold no channel names in their configuration. Each EWDS client
+reads `GET /api/v2/channels` on first use, keeps the channels that are
+restricted to DIDs, with the topics of `EWDS_TOPIC_OWNER`, and derives:
+
+| What | Rule | Example |
+|---|---|---|
+| Channels to poll | every sub channel that carries a topic the service handles | the community client polls `fos.sub` for `newOrdersEvent` |
+| Where a request is answered | the pub channel of the sub channel it came in on | `ordersQuery` on `fos.sub` is answered on `fos.pub` |
+| Where an event goes | every pub channel that carries its topic | `tradeEvent` goes to `fos.pub` and `r2m.pub` |
+| Where a query goes | the one pub channel that carries its request topic, and back on the one sub channel that carries its response topic | `gsy.pub` and `gsy.sub` |
+
+At startup a service logs each gap as an error: a topic it handles that no sub
+channel carries, an event it publishes that no pub channel carries, and a sub
+channel with a request topic whose reply channel is missing or lacks the
+response topic. Requests on such a channel are not answered. The channels are
+read once, so restart the services after changing them on the gateway.
+
+With `--test-channels`, the script adds the e2e pair `gsy.test.pub` /
+`gsy.test.sub`, which carries the `*Test` variant of every topic. E2E runs
+configure the test topic names, so their services find only that pair.
+
+Facility validation runs over the `gsy` pair, with `facilitiesValidate` and
+`facilitiesValidateResponse` under the configured `EWDS_TOPIC_OWNER`. Their
+topic schemas are `int.facilities.validate.request.v1.json` and
+`int.facilities.validate.response.v1.json`; register the schemas in the
+gateway. Compose E2E uses `facilitiesValidateTest` /
+`facilitiesValidateTestResponse` on the test pair. Override names through
+`EWDS_FACILITIES_VALIDATION_REQUEST_TOPIC` and
 `EWDS_FACILITIES_VALIDATION_RESPONSE_TOPIC` consistently on requester/responder.
 
 The `facilities.validate` request envelope uses the same array as the HTTP body:
@@ -144,8 +178,8 @@ HTTP-only clients use `OFFCHAIN_STORAGE_TRANSPORT=http` and need no gateway;
 EWDS uses `OFFCHAIN_STORAGE_TRANSPORT=ewds` and the responder's existing
 `EWDS_ENABLE_HANDLER=true` / `EwdsHandlerConfig` setup.
 
-The events channels carry fire-and-forget domain events rather than
-request/reply traffic. When `EWDS_ENABLE_HANDLER` is on, the off-chain storage
+Events are fire-and-forget domain events rather than request/reply
+traffic. When `EWDS_ENABLE_HANDLER` is on, the off-chain storage
 publishes a `trade.event` on `tradeEvent` after indexing `TradeMatched`,
 `PenaltyRecorded` or a penalty-free `DeliveryVerified`. `TradeMatched` creates
 a `Matched` trade once included in a block indexed by the listener, without
@@ -207,15 +241,13 @@ This includes malformed `ids.query`, `markets.query` and `measurements.query`
 payloads and query timestamps. ID get-or-create failures also receive
 `STORAGE_UNAVAILABLE`, rather than leaving the requester waiting for a timeout.
 
-The same channels also carry the events other systems send to GSY; see
+Other systems send their events to GSY on their own sub channels; see
 [Inbound Events](#inbound-events).
 
-The broad `user.roles.integration.apps.intelligent.auth.ewc` restriction can be
-used for an initial delivery smoke test. For request/reply operation, the
-request publish channel must resolve only to the authoritative GSY
-off-chain-storage responder DID. If multiple qualified responders consume the
-same request topics, they can return different snapshots for the same request
-ID. The response publish channel can resolve to all GSY request clients.
+Only one off-chain storage should answer the requests of a DID. Deployments on
+the same DID, such as staging and a local stack, read the same sub channels
+with their own client IDs, so each of them answers every request, possibly with
+different snapshots.
 
 ### Polling
 
@@ -234,16 +266,52 @@ Each message the gateway returns carries `topicName`, `topicOwner`,
 message ever has no `topicName`, it is routed by its payload instead: an
 event by `eventType`, a request by `operation`.
 
+Each service has one poller per sub channel and a queue per channel and
+topic. Events and requests are handled in order per queue, so one partner's
+slow request or failing event doesn't hold up another partner's.
+
 | Channel | Polled by | `clientId` |
 |---|---|---|
-| `gsy.intelligent.requests.sub` | off-chain storage | `EWDS_REQUEST_CLIENT_ID` + `requests`, e.g. `gsyoffchainstoragerequests` |
-| `gsy.intelligent.events.sub` | off-chain storage | `EWDS_REQUEST_CLIENT_ID` + `events`, e.g. `gsyoffchainstorageevents` |
-| `gsy.intelligent.events.sub` | community client | `EWDS_COMMUNITY_CLIENT_ID` + `events`, e.g. `gsycommunityclientevents` |
-| `gsy.intelligent.responses.sub` | every query caller | client ID + response topic, e.g. `gsymatchingengineordersQueryResponse` |
+| every sub channel with a request or event topic the storage handles: `fos.sub`, `r2m.sub`, `gsy.sub`, `blooo.sub`, `ewag.sub` and the pilots' channels | off-chain storage | `EWDS_REQUEST_CLIENT_ID` + channel, e.g. `gsyoffchainstoragefossub` |
+| every sub channel with `newOrdersEvent`: `fos.sub` | community client | `EWDS_COMMUNITY_CLIENT_ID` + channel, e.g. `gsycommunityclientfossub` |
+| `gsy.sub`, per response topic | every query caller | client ID + response topic, e.g. `gsymatchingengineordersQueryResponse` |
 
-Query responses are the exception: they are still polled per response topic.
-Every topic has its own `clientId` cursor and the caller matches responses by
-`requestId`, so this works whether or not the gateway filters by topic.
+Query responses are the exception: they are polled per response topic, every
+`EWDS_RESPONSE_POLL_INTERVAL_MS` while a query waits. Every topic has its own
+`clientId` cursor and the caller matches responses by `requestId`, so it skips
+the requests that `gsy.sub` carries as well.
+
+#### Poll Intervals
+
+A channel is polled at the shortest interval among the topics the service
+handles on it. A topic that shares a channel with a faster one is read sooner,
+at no extra cost. The defaults go by message kind, so the `*Test` topics get
+the same ones:
+
+| Topics | Default |
+|---|---|
+| `communityEvent`, `facilityEvent`, `siteEvent`, `measurements` | 15 min |
+| `newOrdersEvent`, `orderEvent`, `tradeEvent`, `marketEvent`, `clearingResultEvent` | 1 s |
+| `guaranteesOfOriginQuery` | 30 s |
+| every other request | 1 s |
+
+`EWDS_POLL_INTERVALS` overrides them for one service. It is a comma-separated
+list of `key=interval`: the key is a topic or a channel, and the interval an
+integer with `ms`, `s`, `m` or `h`.
+
+```
+EWDS_POLL_INTERVALS="blooo.sub=30s,communityEvent=5m"
+```
+
+- A channel key wins over topic keys. The compose files set `blooo.sub=30s`
+  for the off-chain storage: BLOOO's only topic, `tradesQuery`, is also a TUM
+  and R2M query, which defaults to 1 s.
+- An invalid value stops the service at startup. A key that is neither a
+  channel nor a topic on the gateway is logged as a warning.
+
+With these settings the services make about 4 polls per second: `fos.sub`
+twice, `r2m.sub` and `gsy.sub` once every second, and the other channels
+rarely.
 
 Gateway behaviour to keep in mind:
 
@@ -259,12 +327,15 @@ Gateway behaviour to keep in mind:
 
 ### Inbound Events
 
-Other systems publish new or changed measurements, facilities, sites
-and communities on `gsy.intelligent.events.pub`. When `EWDS_ENABLE_HANDLER` is
-on, the off-chain storage takes these four topics from its poll of
-`gsy.intelligent.events.sub` (see [Polling](#polling)) and stores the data in the same collections the
-REST API uses. New orders go to the community client instead; see
-[Order Events](#order-events).
+The pilots send new or changed facilities, sites and communities to GSY,
+each on its own sub channel (`hslu.sub`, `aem.sub`, …). When
+`EWDS_ENABLE_HANDLER` is on, the off-chain storage polls every sub channel
+that carries these topics (see [Polling](#polling)) and stores the data in the
+same collections the REST API uses. New orders go to the community client
+instead; see [Order Events](#order-events).
+
+No channel carries `measurements` at the moment. The pilots will send their
+measurements as `facilityMeasurement`, which no service reads yet.
 
 | Topic | `eventType` | `data` | Stored with |
 |---|---|---|---|
@@ -333,10 +404,10 @@ Handling rules:
   total. The first retry waits `EWDS_EVENT_RETRY_DELAY_MS` (default 2 000 ms),
   and the delay doubles with every attempt up to 5 minutes, so the defaults
   cover an outage of about 4 minutes. Then the event is logged and dropped.
-- Events of one topic are handled in the order they arrive. While a failed
-  event waits for its retry, the later events of its topic wait too, so an
-  older event is never stored after a newer one. The other topics carry
-  on. Failed events are only
+- Events of one topic on one channel are handled in the order they arrive.
+  While a failed event waits for its retry, the later events of its topic on
+  that channel wait too, so an older event is never stored after a newer one.
+  The other topics, and the same topic from other partners, carry on. Failed events are only
   kept in memory and are lost if the service restarts.
 - The broker keeps messages for 24 hours, so events sent while the off-chain
   storage is down for longer are lost.
@@ -377,10 +448,11 @@ e2e stack uses the `...Test` variants of the inbound topics
 #### Order Events
 
 FOS publishes new orders on the `newOrdersEvent` topic
-(`EWDS_ORDER_EVENT_TOPIC`). When `EWDS_ENABLE_HANDLER` is on, the
-community client handles only this topic of `gsy.intelligent.events.sub`. It
-polls the channel with the client ID `EWDS_COMMUNITY_CLIENT_ID` + `events` and
-drops the other topics (see [Polling](#polling)). It sends each order to
+(`EWDS_ORDER_EVENT_TOPIC`) of its sub channel, `fos.sub`. When
+`EWDS_ENABLE_HANDLER` is on, the community client polls every sub channel that
+carries the topic, with the client ID `EWDS_COMMUNITY_CLIENT_ID` + channel
+(`gsycommunityclientfossub`). It drops the other topics of the channel, such as
+TUM's queries, which the off-chain storage answers (see [Polling](#polling)). It sends each order to
 `OrderRegistry.placeOrder`. The off-chain storage doesn't subscribe to it.
 From there the usual flow takes over: the off-chain storage indexes
 `OrderPlaced`, the matching engine matches, and trades go out as
@@ -513,9 +585,8 @@ may lack the fields needed for a valid order-status snapshot. They retain the
 existing batch validation and retry/drop behavior, with errors logged but no
 rejection messages. A separate message-format decision is needed to report them.
 
-FOS must use its own consumer client ID, distinct from the community client.
-Both read the events channel, and consumers of one channel must not share a
-`clientId` (see [Polling](#polling)). Before enabling
+Status notifications go to every pub channel that carries `orderEvent`, which
+are `fos.pub` and `r2m.pub`. FOS reads them on its own gateway. Before enabling
 publication, update the configured order topic's schema to the expanded
 `int.order.event.v1.json`, which accepts both event types.
 
@@ -594,39 +665,46 @@ Validator requirements:
 
 ### primitives
 
-- `EwdsClientConfig` resolves gateway, FQCN, topic, client-ID, and polling settings from the environment once when a client is created.
+- `EwdsClientConfig` resolves gateway, topic, client-ID, and polling settings from the environment once when a client is created.
+- `ewds::layout::EwdsChannelLayout` reads `GET /api/v2/channels` once per
+  client, shared by its clones, and answers which channels to poll, answer
+  on, publish to and query on (see [Channels](#channels)).
 - `EwdsOperation` maps each query operation to its configured request/response topic pair; callers pass only the operation and query payload.
 - `EwdsClient` separates request publishing from response polling behind its `query` method.
 - `ewds::channel::EwdsChannelPoller` polls one subscribe channel without a
   topic filter and routes its messages to a queue per topic (see
   [Polling](#polling)).
-- `EwdsClient::run_event_subscriber` polls `EWDS_EVENT_SUBSCRIBE_FQCN` (up to
-  `EWDS_EVENT_BATCH_SIZE` messages) every `EWDS_EVENT_POLL_INTERVAL_MS`
-  (default 1 000 ms). It passes every new event of
-  the given event types to a handler, in arrival order per topic. A failed
-  event is retried (`EWDS_EVENT_HANDLE_ATTEMPTS`, `EWDS_EVENT_RETRY_DELAY_MS`)
-  unless the handler marks it as invalid. The off-chain storage and the
-  community client share it.
+- `ewds::inbox::EwdsInbox` holds one poller per sub channel, polling up to
+  `EWDS_EVENT_BATCH_SIZE` messages at the channel's interval (see
+  [Poll Intervals](#poll-intervals)), and hands out a queue per channel and
+  topic.
+- `EwdsClient::run_event_subscriber` polls every sub channel that carries the
+  topics of the given event types, and passes every new event to a handler, in
+  arrival order per channel and topic. A failed event is retried
+  (`EWDS_EVENT_HANDLE_ATTEMPTS`, `EWDS_EVENT_RETRY_DELAY_MS`) unless the
+  handler marks it as invalid. The community client uses it; the off-chain
+  storage builds its inbox for requests and events together.
 - EWDS wire DTOs and database-schema conversions are isolated in `ewds::dto`.
 
 ### gsy-offchain-storage
 
 - EWDS handlers are implemented for `orders.query`, `trades.query`,
   `measurements.query`, and `communities.query`.
-- One poller reads the request channel and every operation has its own worker,
-  so response retries for one operation do not block request handling for the
-  others. A request whose `operation` doesn't belong to its topic is answered
-  with an `OPERATION_TOPIC_MISMATCH` error. A request that fails is logged and
-  doesn't hold up the rest of its poll.
+- One inbox polls every sub channel with a request or event topic the
+  storage handles. Every channel and operation has its own worker, so response
+  retries for one operation or partner do not block request handling for the
+  others. A request is answered on the pub channel of the sub channel it came
+  in on. A request whose `operation` doesn't belong to its topic is answered
+  with an `OPERATION_TOPIC_MISMATCH` error, if that channel carries the
+  response topic of the operation, and dropped otherwise. A request that fails
+  is logged and doesn't hold up the rest of its poll.
 - A request published longer ago than `EWDS_REQUEST_MAX_AGE_MS` (default:
   `EWDS_RESPONSE_TIMEOUT_MS`) is skipped, using the gateway's `timestampNanos`.
   Its sender has stopped waiting. Answering would only flood the response
-  topic, which every requester reads, so that the fresh responses arrive
-  minutes late. This matters after an outage or a new `clientId`, when a
+  topic, so that the fresh responses arrive minutes late. This matters after an outage or a new `clientId`, when a
   backlog of up to 24 hours arrives at once.
-- An event subscriber stores the measurements, facilities, sites and
-  communities that other systems publish on the events channel (see
-  [Inbound Events](#inbound-events)).
+- The facilities, sites and communities that the pilots send on their sub
+  channels are stored (see [Inbound Events](#inbound-events)).
 - Order payloads are emitted with Intelligent-style camelCase fields; the matching-engine consumer still accepts legacy native `DbOrderSchema` payloads during migration.
 - Keep existing REST endpoints during migration for compatibility.
 - Publish consistent response envelopes and error payloads.
@@ -637,16 +715,16 @@ Validator requirements:
 - Replace direct `/orders` polling path with EWDS `orders.query` request/reply over the local client gateway.
 - Keep fallback transport via direct HTTP until cutover is complete.
 - Runtime switch via `OFFCHAIN_STORAGE_TRANSPORT=http|ewds`.
-- EWDS endpoint variables: `EWDS_GATEWAY_URL`, `EWDS_REQUEST_PUBLISH_FQCN`, `EWDS_RESPONSE_SUBSCRIBE_FQCN`, `EWDS_TOPIC_OWNER`, `EWDS_TOPIC_VERSION`, `EWDS_MATCHING_ENGINE_CLIENT_ID`.
-- Confirmed runtime defaults: `EWDS_REQUEST_PUBLISH_FQCN=gsy.intelligent.requests.pub`, `EWDS_RESPONSE_SUBSCRIBE_FQCN=gsy.intelligent.responses.sub`, `EWDS_TOPIC_OWNER=integration.apps.intelligent.auth.ewc`.
+- EWDS endpoint variables: `EWDS_GATEWAY_URL`, `EWDS_TOPIC_OWNER`, `EWDS_TOPIC_VERSION`, `EWDS_MATCHING_ENGINE_CLIENT_ID`. The queries go on `gsy.pub` and come back on `gsy.sub` (see [Channels](#channels)).
+- Confirmed runtime defaults: `EWDS_TOPIC_OWNER=integration.apps.intelligent.auth.ewc`.
 
 ### gsy-execution-engine
 
 - Replace direct HTTP reads for `/trades`, `/measurement-points`, and `/timeseries` with EWDS operations.
 - Keep fallback transport via direct HTTP until cutover is complete.
 - Runtime switch via `OFFCHAIN_STORAGE_TRANSPORT=http|ewds`.
-- EWDS endpoint variables: `EWDS_GATEWAY_URL`, `EWDS_REQUEST_PUBLISH_FQCN`, `EWDS_RESPONSE_SUBSCRIBE_FQCN`, `EWDS_TOPIC_OWNER`, `EWDS_TOPIC_VERSION`, `EWDS_EXECUTION_ENGINE_CLIENT_ID`.
-- Confirmed runtime defaults: `EWDS_REQUEST_PUBLISH_FQCN=gsy.intelligent.requests.pub`, `EWDS_RESPONSE_SUBSCRIBE_FQCN=gsy.intelligent.responses.sub`, `EWDS_TOPIC_OWNER=integration.apps.intelligent.auth.ewc`.
+- EWDS endpoint variables: `EWDS_GATEWAY_URL`, `EWDS_TOPIC_OWNER`, `EWDS_TOPIC_VERSION`, `EWDS_EXECUTION_ENGINE_CLIENT_ID`. The queries go on `gsy.pub` and come back on `gsy.sub` (see [Channels](#channels)).
+- Confirmed runtime defaults: `EWDS_TOPIC_OWNER=integration.apps.intelligent.auth.ewc`.
 
 ### gsy-community-client
 
@@ -681,25 +759,20 @@ Operational startup order:
 
 1. Start the local DDHub Client Gateway stack.
 2. Confirm the gateway dashboard is online, mTLS is valid, IAM login succeeds, and scheduler jobs report success.
-3. In the Client Gateway UI, create or verify the four request/response publish/subscribe channels.
-4. Attach the required Intelligent-owned request/response topics to the matching channels.
-5. Start the GSY services from the normal compose file with `.env.ewds.local`.
+3. Create the topics and the channels with `scripts/ewds_channels.py` (see
+   [Per-Partner Channels from the Sheet](../setup/docker.md#per-partner-channels-from-the-sheet)),
+   with `--test-channels` for e2e runs.
+4. Start the GSY services from the normal compose file with `.env.ewds.local`.
 
 Channel/topic setup notes:
 
 - Topic application/owner: `integration.apps.intelligent.auth.ewc`.
-- Local channel FQCNs: `gsy.intelligent.requests.pub`, `gsy.intelligent.requests.sub`, `gsy.intelligent.responses.pub`, `gsy.intelligent.responses.sub`, `gsy.intelligent.events.pub`, `gsy.intelligent.events.sub`.
-- The events channels need the eight event topics from the channel table, plus
-  `measurementsTest`, `facilityTest`, `siteTest`,
-  `communityTest` and `orderTest` for e2e runs. `scripts/ewds_channel_topic_handler.sh`
-  creates all topics and attaches them to the channels.
-- Required topics: `ordersQuery`, `ordersQueryResponse`, `tradesQuery`,
-  `tradesQueryResponse`,
-  `measurementsQuery`, `measurementsQueryResponse`,
-  `communitiesQuery`, and
-  `communitiesQueryResponse`.
+- Channels and their topics: the "GSY" tab of the shared workbook, applied by
+  `scripts/ewds_channels.py` (see [Channels](#channels)). The six retired
+  `gsy.intelligent.*` channels, which `scripts/ewds_channel_topic_handler.sh`
+  maintains, are no longer used; delete them once the partners have switched.
 - Topic creation requires `topiccreator`; channel creation requires gateway admin access.
-- The gateway API validates send requests against a `pub` channel and receive polling against a `sub` channel. The direction-specific FQCN env vars are the default integration path.
+- The gateway API validates send requests against a `pub` channel and receive polling against a `sub` channel.
 - Gateway smoke testing confirmed that message payloads must be JSON-encoded strings, sends must include `topicVersion`, `transactionId`, and `anonymousRecipient`, and receive polling must use `GET /api/v2/messages` with an alphanumeric `clientId` cursor. Leaving out `topicName` and `topicOwner` on the `GET` returns the messages of all topics of the channel (see [Polling](#polling)).
 
 Validated e2e status:

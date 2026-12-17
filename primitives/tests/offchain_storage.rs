@@ -11,6 +11,7 @@ use primitives::ewds::dto::{
     EwdsTradeDto, FacilityMarketValidationRequest, FacilityMarketValidationResult, IdMappingDto,
     TimeseriesDto,
 };
+use primitives::ewds::{EwdsOperation, EwdsTopicConfig};
 use primitives::offchain_storage::{
     CommunityProvider, OffchainStorageClient, OffchainStorageTransport,
 };
@@ -60,7 +61,37 @@ async fn mount_ewds_query(server: &MockServer, operation: &'static str, response
     .await;
 }
 
+/// GSY's own channel pair, which carries every request and response, as the gateway lists it.
+/// No test sets `EWDS_TOPIC_OWNER`, so the topics have the default owner.
+fn gsy_channels() -> Value {
+    let topics = EwdsTopicConfig::default();
+    let topics = EwdsOperation::ALL
+        .iter()
+        .flat_map(|operation| {
+            let pair = topics.for_operation(*operation);
+            [pair.request.clone(), pair.response.clone()]
+        })
+        .map(|topic| json!({"topicName": topic, "owner": "integration.apps.intelligent.auth.ewc"}))
+        .collect::<Vec<_>>();
+    let channel = |fqcn: &str, channel_type: &str| {
+        json!({
+            "fqcn": fqcn,
+            "type": channel_type,
+            "conditions": {
+                "dids": ["did:ethr:ewc:0x1111111111111111111111111111111111111111"],
+                "topics": topics,
+            },
+        })
+    };
+    json!([channel("gsy.pub", "pub"), channel("gsy.sub", "sub")])
+}
+
 async fn mount_ewds_reply(server: &MockServer, operation: &'static str, response: Value) {
+    Mock::given(method("GET"))
+        .and(path("/api/v2/channels"))
+        .respond_with(ResponseTemplate::new(200).set_body_json(gsy_channels()))
+        .mount(server)
+        .await;
     let pending = Arc::new(Mutex::new(Value::Null));
     let sent = pending.clone();
     Mock::given(method("POST"))
@@ -147,16 +178,21 @@ async fn facility_validation_uses_the_same_batch_and_results_over_both_transport
         );
         if transport == OffchainStorageTransport::Ewds {
             let sent = server.received_requests().await.unwrap();
-            let message: Value = serde_json::from_slice(&sent[0].body).unwrap();
+            let post = sent
+                .iter()
+                .find(|request| request.method == Method::POST)
+                .unwrap();
+            let message: Value = serde_json::from_slice(&post.body).unwrap();
+            assert_eq!(message["fqcn"], "gsy.pub");
             assert_eq!(message["topicName"], "facilitiesValidate");
             let envelope: Value =
                 serde_json::from_str(message["payload"].as_str().unwrap()).unwrap();
             assert_eq!(envelope["payload"], json!(requests));
-            assert!(sent
-                .iter()
-                .any(|request| request.url.query_pairs().any(
-                    |(key, value)| key == "topicName" && value == "facilitiesValidateResponse"
-                )));
+            assert!(sent.iter().any(|request| {
+                let query = request.url.query_pairs().collect::<Vec<_>>();
+                query.contains(&("fqcn".into(), "gsy.sub".into()))
+                    && query.contains(&("topicName".into(), "facilitiesValidateResponse".into()))
+            }));
         }
         clear_ewds_env();
     }
@@ -614,6 +650,46 @@ async fn fetches_communities_over_ewds() {
         fetched[0].community_id,
         "11111111-1111-4111-8111-111111111111"
     );
+
+    clear_ewds_env();
+}
+
+#[tokio::test]
+async fn a_storage_client_reads_the_channels_once_for_all_its_queries() {
+    let _guard = ENV_LOCK.lock().unwrap();
+
+    let server = MockServer::start().await;
+    // Not empty, so the client does not wait whether a fuller response follows.
+    let communities = vec![EwdsCommunityDto {
+        community_id: "11111111-1111-4111-8111-111111111111".to_string(),
+        community_name: "Community One".to_string(),
+        sites: vec![],
+        valid_from: None,
+        valid_until: None,
+    }];
+    mount_ewds_query(&server, "communities.query", json!(communities)).await;
+    set_ewds_env(&server);
+
+    let client = OffchainStorageClient::new(
+        OffchainStorageTransport::Ewds,
+        server.uri(),
+        "EWDS_TEST_CLIENT_ID",
+        "testcommunities",
+    );
+    for _ in 0..3 {
+        client.fetch_communities().await.unwrap();
+    }
+
+    let requests = server.received_requests().await.unwrap();
+    let channel_reads = requests
+        .iter()
+        .filter(|request| request.url.path() == "/api/v2/channels")
+        .count();
+    let queries = requests
+        .iter()
+        .filter(|request| request.method == Method::POST)
+        .count();
+    assert_eq!((channel_reads, queries), (1, 3));
 
     clear_ewds_env();
 }

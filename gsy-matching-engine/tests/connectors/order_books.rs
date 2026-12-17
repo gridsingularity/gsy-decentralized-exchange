@@ -162,7 +162,11 @@ async fn http_failure_is_not_treated_as_an_empty_order_book() {
         let _ = stream.read(&mut [0; 4096]).unwrap();
         stream.write_all(b"HTTP/1.1 500 Internal Server Error\r\nContent-Length: 2\r\nConnection: close\r\n\r\n[]").unwrap();
     });
-    assert!(fetch_open_orders_from_orderbook_service(url).await.is_err());
+    assert!(
+        fetch_open_orders_from_orderbook_service(&offchain_storage_client(), url)
+            .await
+            .is_err()
+    );
     server.join().unwrap();
 }
 

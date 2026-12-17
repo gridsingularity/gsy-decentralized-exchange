@@ -1,14 +1,15 @@
 pub mod channel;
 pub mod dto;
+pub mod inbox;
 pub mod layout;
 
 use anyhow::{anyhow, bail, Context, Result};
-use channel::{route_event_by_type, EwdsChannelPoller, EwdsChannelPollerConfig};
 use dto::{
     EwdsDeliverySummary, EwdsEventEnvelope, EwdsInboundMessage, EwdsQueryResponse,
     EwdsRequestEnvelope, EwdsSendMessageDto, EwdsSendMessageResponse,
 };
-use futures::future::{join, join_all};
+use futures::future::{join, join_all, pending};
+use inbox::{EwdsInbox, EwdsPollIntervals};
 use layout::EwdsChannelLayout;
 use serde::{de::DeserializeOwned, Deserialize, Serialize};
 use serde_json::Value;
@@ -22,11 +23,7 @@ use tokio::time::{sleep, timeout, Duration};
 use tracing::{debug, error, info, warn};
 
 const DEFAULT_GATEWAY_URL: &str = "http://ewds-gateway-api:3333";
-const DEFAULT_REQUEST_FQCN: &str = "gsy.intelligent.requests.pub";
-const DEFAULT_RESPONSE_FQCN: &str = "gsy.intelligent.responses.sub";
-const DEFAULT_EVENT_SUBSCRIBE_FQCN: &str = "gsy.intelligent.events.sub";
 const DEFAULT_EVENT_BATCH_SIZE: u32 = 100;
-const DEFAULT_EVENT_POLL_INTERVAL_MS: u64 = 1_000;
 const DEFAULT_EVENT_HANDLE_ATTEMPTS: u32 = 8;
 const DEFAULT_EVENT_RETRY_DELAY_MS: u64 = 2_000;
 const MAX_EVENT_RETRY_DELAY_MS: u64 = 300_000;
@@ -431,8 +428,6 @@ impl EwdsEventTopicConfig {
 #[derive(Debug, Clone)]
 pub struct EwdsClientConfig {
     pub gateway_base: String,
-    pub request_fqcn: String,
-    pub response_fqcn: String,
     pub topic_owner: String,
     pub topic_version: String,
     pub consumer_client_id: String,
@@ -440,11 +435,10 @@ pub struct EwdsClientConfig {
     pub poll_interval_ms: u64,
     pub empty_response_grace_ms: u64,
     pub topics: EwdsTopicConfig,
-    pub event_subscribe_fqcn: String,
-    /// How many events one poll of an event topic fetches at most.
+    /// How many messages one poll of a subscribe channel fetches at most, over all its topics.
     pub event_batch_size: u32,
-    /// The pause between two polls of an event topic.
-    pub event_poll_interval_ms: u64,
+    /// How often the subscribe channels are polled, by the topics they carry.
+    pub poll_intervals: EwdsPollIntervals,
     /// How often an event whose handler fails is tried in total before it is dropped.
     pub event_handle_attempts: u32,
     /// The delay before the first retry of a failed event. It doubles with every further
@@ -454,6 +448,10 @@ pub struct EwdsClientConfig {
 }
 
 impl EwdsClientConfig {
+    /// # Panics
+    ///
+    /// If `EWDS_POLL_INTERVALS` is invalid, so a service never polls at intervals it was not
+    /// given.
     pub fn from_env(
         consumer_client_id_env: &str,
         consumer_client_id_default: &str,
@@ -461,12 +459,6 @@ impl EwdsClientConfig {
     ) -> Self {
         Self {
             gateway_base: env_or("EWDS_GATEWAY_URL", DEFAULT_GATEWAY_URL),
-            request_fqcn: env_var("EWDS_REQUEST_PUBLISH_FQCN")
-                .or_else(|| env_var("EWDS_REQUEST_FQCN"))
-                .unwrap_or_else(|| DEFAULT_REQUEST_FQCN.to_string()),
-            response_fqcn: env_var("EWDS_RESPONSE_SUBSCRIBE_FQCN")
-                .or_else(|| env_var("EWDS_RESPONSE_FQCN"))
-                .unwrap_or_else(|| DEFAULT_RESPONSE_FQCN.to_string()),
             topic_owner: env_or("EWDS_TOPIC_OWNER", DEFAULT_TOPIC_OWNER),
             topic_version: env_or("EWDS_TOPIC_VERSION", DEFAULT_TOPIC_VERSION),
             consumer_client_id: env_var(consumer_client_id_env)
@@ -482,14 +474,11 @@ impl EwdsClientConfig {
                 DEFAULT_EMPTY_RESPONSE_GRACE_MS,
             ),
             topics: EwdsTopicConfig::from_env(),
-            event_subscribe_fqcn: env_or("EWDS_EVENT_SUBSCRIBE_FQCN", DEFAULT_EVENT_SUBSCRIBE_FQCN),
             event_batch_size: env_var("EWDS_EVENT_BATCH_SIZE")
                 .and_then(|value| value.parse::<u32>().ok())
                 .unwrap_or(DEFAULT_EVENT_BATCH_SIZE),
-            event_poll_interval_ms: env_u64_or(
-                "EWDS_EVENT_POLL_INTERVAL_MS",
-                DEFAULT_EVENT_POLL_INTERVAL_MS,
-            ),
+            poll_intervals: EwdsPollIntervals::from_env()
+                .unwrap_or_else(|error| panic!("{:#}", error)),
             event_handle_attempts: env_var("EWDS_EVENT_HANDLE_ATTEMPTS")
                 .and_then(|value| value.parse::<u32>().ok())
                 .unwrap_or(DEFAULT_EVENT_HANDLE_ATTEMPTS),
@@ -521,6 +510,8 @@ struct PendingQuery {
     operation: EwdsOperation,
     request_id: String,
     response_topic: String,
+    /// The subscribe channel the response comes back on.
+    response_fqcn: String,
     started: Instant,
 }
 
@@ -560,6 +551,9 @@ impl EwdsClient {
         ))
     }
 
+    /// Sends a request of `operation` and waits for its response. The request goes on the one
+    /// publish channel that carries its topic, `gsy.pub`, and the response is read from the one
+    /// subscribe channel that carries the response topic, `gsy.sub`.
     pub async fn query<T: DeserializeOwned>(
         &self,
         operation: EwdsOperation,
@@ -602,15 +596,9 @@ impl EwdsClient {
     /// channel, so each channel gets its own: the event ID, a dash and the channel name.
     pub async fn publish_event<T: Serialize>(&self, event: &EwdsEventEnvelope<T>) -> Result<()> {
         let topic = self.config.event_topics.for_event_type(event.event_type);
-        let layout = timeout(Duration::from_millis(self.config.timeout_ms), self.layout())
-            .await
-            .map_err(|_| {
-                anyhow!(
-                    "EWDS timeout reading the channels to send event {} ({})",
-                    event.event_id,
-                    event.event_type
-                )
-            })?;
+        let layout = self
+            .layout_within_timeout(&format!("event {} ({})", event.event_id, event.event_type))
+            .await?;
         let fqcns = layout.publish_channels_carrying(topic);
         if fqcns.is_empty() {
             debug!(
@@ -642,53 +630,67 @@ impl EwdsClient {
         )
     }
 
-    /// Polls the events channel once for all of `event_types` and passes every new event to
-    /// `handle`. Each event type's topic has its own queue, handled in the order the events
-    /// arrived; malformed messages, events of another type and events seen before are skipped.
-    ///
-    /// The gateway acknowledges a message when it is polled, so a failed event is never
-    /// delivered again and the subscriber retries it itself: up to `event_handle_attempts`
-    /// times in total, with a delay that starts at `event_retry_delay_ms` and doubles with every
-    /// attempt. Meanwhile the later events of its topic wait, so an older event never
-    /// overwrites the data of a newer one; the other topics carry on. An event whose handler
-    /// error is marked with [`invalid_event`] is dropped at once, because handling it again
-    /// would fail the same way. Runs until the task is dropped.
+    /// The gateway's channels, waiting for them at most the client's timeout. `label` names what
+    /// is to be sent in the error.
+    async fn layout_within_timeout(&self, label: &str) -> Result<&EwdsChannelLayout> {
+        timeout(Duration::from_millis(self.config.timeout_ms), self.layout())
+            .await
+            .map_err(|_| anyhow!("EWDS timeout reading the channels to send {}", label))
+    }
+
+    /// Polls the subscribe channels that carry the topics of `event_types`, and passes every new
+    /// event to `handle`, as [`Self::run_event_worker`] describes. Each channel and event type
+    /// has its own queue, so one partner's failing event does not hold up another's. Runs until
+    /// the task is dropped; if no channel carries any of the topics, it logs the gap and waits.
     pub async fn run_event_subscriber<F, Fut>(&self, event_types: &[EwdsEventType], handle: F)
     where
         F: Fn(EwdsEventEnvelope<Value>) -> Fut,
         Fut: Future<Output = Result<()>>,
     {
-        let mut poller = self.event_channel_poller();
-        let workers = event_types
+        let topics = event_types
             .iter()
-            .map(|event_type| {
-                let topic_name = self.config.event_topics.for_event_type(*event_type);
-                let messages = poller.route(topic_name);
-                self.run_topic_event_worker(*event_type, messages, &handle)
+            .map(|event_type| self.config.event_topics.for_event_type(*event_type))
+            .collect::<Vec<_>>();
+        self.layout().await.check(&topics, &[], &[]);
+
+        let mut inbox = EwdsInbox::new(self).await;
+        let routes = event_types
+            .iter()
+            .flat_map(|event_type| {
+                inbox
+                    .event_routes(*event_type)
+                    .into_iter()
+                    .map(move |(fqcn, messages)| (*event_type, fqcn, messages))
             })
             .collect::<Vec<_>>();
+        if routes.is_empty() {
+            return pending().await;
+        }
 
-        join(poller.run(), join_all(workers)).await;
+        let handle = &handle;
+        let workers = routes
+            .into_iter()
+            .map(|(event_type, fqcn, messages)| async move {
+                self.run_event_worker(event_type, &fqcn, messages, handle)
+                    .await
+            });
+        join(inbox.run(), join_all(workers)).await;
     }
 
-    /// The poller of the events channel. Its `clientId` is the consumer ID plus `events`, so it
-    /// never shares a cursor with the per-topic response polls of the same consumer.
-    fn event_channel_poller(&self) -> EwdsChannelPoller {
-        EwdsChannelPoller::new(EwdsChannelPollerConfig {
-            gateway_base: self.config.gateway_base.clone(),
-            fqcn: self.config.event_subscribe_fqcn.clone(),
-            client_id: client_id_for_suffix(self.config.consumer_client_id.as_str(), "events"),
-            topic_owner: self.config.topic_owner.clone(),
-            batch_size: self.config.event_batch_size,
-            poll_interval_ms: self.config.event_poll_interval_ms,
-        })
-        .with_fallback_router(route_event_by_type(self.config.event_topics.clone()))
-    }
-
-    /// Handles the events the poller routes to the topic of `event_type`.
-    async fn run_topic_event_worker<F, Fut>(
+    /// Handles the events of `event_type` that arrive on `messages`, the queue of the topic on
+    /// channel `fqcn`, in the order they arrived; malformed messages, events of another type and
+    /// events seen before on the queue are skipped. Returns once the queue is closed and empty.
+    ///
+    /// The gateway acknowledges a message when it is polled, so a failed event is never
+    /// delivered again and the worker retries it itself: up to `event_handle_attempts` times in
+    /// total, with a delay that starts at `event_retry_delay_ms` and doubles with every attempt.
+    /// Meanwhile the later events of the queue wait, so an older event never overwrites the data
+    /// of a newer one; the other queues carry on. An event whose handler error is marked with
+    /// [`invalid_event`] is dropped at once, because handling it again would fail the same way.
+    pub async fn run_event_worker<F, Fut>(
         &self,
         event_type: EwdsEventType,
+        fqcn: &str,
         mut messages: UnboundedReceiver<EwdsInboundMessage>,
         handle: &F,
     ) where
@@ -703,6 +705,7 @@ impl EwdsClient {
             while let Ok(message) = messages.try_recv() {
                 enqueue_event(
                     event_type,
+                    fqcn,
                     &self.config.event_topics,
                     message,
                     &mut queue,
@@ -712,6 +715,7 @@ impl EwdsClient {
 
             self.handle_queued_events(
                 event_type,
+                fqcn,
                 handle,
                 &mut queue,
                 &mut seen_event_ids,
@@ -733,6 +737,7 @@ impl EwdsClient {
             match next {
                 Some(message) => enqueue_event(
                     event_type,
+                    fqcn,
                     &self.config.event_topics,
                     message,
                     &mut queue,
@@ -755,6 +760,7 @@ impl EwdsClient {
     async fn handle_queued_events<F, Fut>(
         &self,
         event_type: EwdsEventType,
+        fqcn: &str,
         handle: &F,
         queue: &mut VecDeque<QueuedEvent>,
         seen_event_ids: &mut HashSet<String>,
@@ -774,22 +780,26 @@ impl EwdsClient {
             event.attempts += 1;
             let event_id = event.envelope.event_id.clone();
             match handle(event.envelope.clone()).await {
-                Ok(()) => info!("Handled EWDS {} event {}", event_type, event_id),
+                Ok(()) => info!(
+                    "Handled EWDS {} event {} from {}",
+                    event_type, event_id, fqcn
+                ),
                 Err(error) if is_invalid_event(&error) => error!(
-                    "Dropping EWDS {} event {}: {:#}",
-                    event_type, event_id, error
+                    "Dropping EWDS {} event {} from {}: {:#}",
+                    event_type, event_id, fqcn, error
                 ),
                 Err(error) if event.attempts >= max_attempts => error!(
-                    "Dropping EWDS {} event {} after {} failed attempts: {:#}",
-                    event_type, event_id, event.attempts, error
+                    "Dropping EWDS {} event {} from {} after {} failed attempts: {:#}",
+                    event_type, event_id, fqcn, event.attempts, error
                 ),
                 Err(error) => {
                     let delay_ms =
                         event_retry_delay_ms(self.config.event_retry_delay_ms, event.attempts);
                     warn!(
-                        "EWDS {} event {} failed (attempt {} of {}), retrying in {} ms; {} later events wait: {:#}",
+                        "EWDS {} event {} from {} failed (attempt {} of {}), retrying in {} ms; {} later events wait: {:#}",
                         event_type,
                         event_id,
+                        fqcn,
                         event.attempts,
                         max_attempts,
                         delay_ms,
@@ -818,13 +828,18 @@ impl EwdsClient {
             std::process::id()
         );
         let topic_pair = self.config.topics.for_operation(operation);
+        let (request_fqcn, response_fqcn) = self
+            .layout_within_timeout(&format!("{} request", operation))
+            .await?
+            .query_channels(topic_pair)
+            .with_context(|| format!("EWDS channels of {} requests", operation))?;
         let envelope = EwdsRequestEnvelope {
             request_id: request_id.clone(),
             operation,
             payload: query_payload,
         };
         let send_message_body = EwdsSendMessageDto {
-            fqcn: self.config.request_fqcn.clone(),
+            fqcn: request_fqcn.to_string(),
             topic_name: topic_pair.request.clone(),
             topic_version: self.config.topic_version.clone(),
             topic_owner: self.config.topic_owner.clone(),
@@ -843,6 +858,7 @@ impl EwdsClient {
             operation,
             request_id,
             response_topic: topic_pair.response.clone(),
+            response_fqcn: response_fqcn.to_string(),
             started,
         })
     }
@@ -963,7 +979,7 @@ impl EwdsClient {
                 .client
                 .get(get_url.as_str())
                 .query(&[
-                    ("fqcn", self.config.response_fqcn.as_str()),
+                    ("fqcn", pending_query.response_fqcn.as_str()),
                     ("amount", "100"),
                     ("topicName", pending_query.response_topic.as_str()),
                     ("topicOwner", self.config.topic_owner.as_str()),
@@ -1052,9 +1068,10 @@ impl EwdsClient {
     }
 }
 
-/// Queues `message` if it is a new event of `event_type`.
+/// Queues `message`, read on channel `fqcn`, if it is a new event of `event_type`.
 fn enqueue_event(
     event_type: EwdsEventType,
+    fqcn: &str,
     event_topics: &EwdsEventTopicConfig,
     message: EwdsInboundMessage,
     queue: &mut VecDeque<QueuedEvent>,
@@ -1065,8 +1082,8 @@ fn enqueue_event(
         Ok(envelope) => envelope,
         Err(error) => {
             warn!(
-                "Skipping malformed EWDS message on topic '{}': {}",
-                topic_name, error
+                "Skipping malformed EWDS message on topic '{}' of {}: {}",
+                topic_name, fqcn, error
             );
             return;
         }
@@ -1075,8 +1092,8 @@ fn enqueue_event(
         // Submissions and status notifications intentionally share the order topic.
         if event_topics.for_event_type(envelope.event_type) != topic_name {
             warn!(
-                "Skipping EWDS {} event {} on topic '{}', which carries {} events",
-                envelope.event_type, envelope.event_id, topic_name, event_type
+                "Skipping EWDS {} event {} on topic '{}' of {}, which carries {} events",
+                envelope.event_type, envelope.event_id, topic_name, fqcn, event_type
             );
         }
         return;
@@ -1176,7 +1193,7 @@ pub fn remember_id(id: &str, seen_ids: &mut HashSet<String>, seen_queue: &mut Ve
 }
 
 /// Marks the error of an event handler as caused by the event itself, e.g. invalid data.
-/// [`EwdsClient::run_event_subscriber`] drops such an event instead of retrying it.
+/// [`EwdsClient::run_event_worker`] drops such an event instead of retrying it.
 #[derive(Debug)]
 pub struct InvalidEvent;
 

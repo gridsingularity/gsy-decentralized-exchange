@@ -21,7 +21,7 @@ use gsy_execution_engine::{
     connectors::evm_connector::{complete_delivery_verification, submit_penalties},
     primitives::penalty_calculator::{DeliveryVerification, Penalty},
     primitives::penalty_policy::PenaltyPolicy,
-    services::execution_orchestrator::run_execution_cycle,
+    services::execution_orchestrator::{offchain_storage_client, run_execution_cycle},
     timeslot_scheduler::TimeslotScheduler,
 };
 use serde_json::json;
@@ -522,7 +522,7 @@ async fn late_records_after_rollover_are_processed_once_without_blocking_the_cur
             let timeslot = scheduler.calculate_timeslot_at(rollover + Duration::seconds(elapsed));
             assert_eq!(timeslot, expected_slot);
             let result = run_execution_cycle(
-                &server.uri(),
+                &offchain_storage_client(&server.uri()),
                 &anvil.ws_endpoint(),
                 &format!("{:?}", contract.address()),
                 PRIVATE_KEY,

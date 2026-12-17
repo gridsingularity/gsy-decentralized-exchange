@@ -4,8 +4,8 @@ use gsy_offchain_storage::certificates::config::PILOT;
 use gsy_offchain_storage::configuration::get_configuration;
 use gsy_offchain_storage::db::init_database;
 use gsy_offchain_storage::evm_handler::OffchainStorageEvmHandler;
-use gsy_offchain_storage::ewds_event_handler::{start_ewds_event_subscriber, EwdsEventPublisher};
-use gsy_offchain_storage::ewds_handler::{start_ewds_request_handler, EwdsHandlerConfig};
+use gsy_offchain_storage::ewds_event_handler::EwdsEventPublisher;
+use gsy_offchain_storage::ewds_handler::{start_ewds_inbox, EwdsHandlerConfig};
 use gsy_offchain_storage::http_server::start_server;
 use primitives::log::setup_logging;
 use std::sync::LazyLock;
@@ -36,8 +36,10 @@ async fn main() -> Result<(), anyhow::Error> {
         market_controller_address: configuration.contract_market_controller,
     };
 
+    // One client for the publisher and the inbox, so the channels are read from the gateway once.
+    let ewds_client = ewds_config.ewds_client();
     let event_publisher = if ewds_config.enabled {
-        Some(EwdsEventPublisher::new(ewds_config.ewds_client()))
+        Some(EwdsEventPublisher::new(ewds_client.clone()))
     } else {
         None
     };
@@ -53,17 +55,11 @@ async fn main() -> Result<(), anyhow::Error> {
     });
 
     if ewds_config.enabled {
-        let db_for_ewds = db_connection_wrapper.clone();
-        let request_handler_config = ewds_config.clone();
-        tokio::task::spawn(async move {
-            start_ewds_request_handler(db_for_ewds, request_handler_config).await;
-        });
-
-        let db_for_events = db_connection_wrapper.clone();
-        let event_subscriber_config = ewds_config.clone();
-        tokio::task::spawn(async move {
-            start_ewds_event_subscriber(db_for_events, event_subscriber_config).await;
-        });
+        tokio::task::spawn(start_ewds_inbox(
+            db_connection_wrapper.clone(),
+            ewds_config.clone(),
+            ewds_client,
+        ));
     }
 
     let address = format!(

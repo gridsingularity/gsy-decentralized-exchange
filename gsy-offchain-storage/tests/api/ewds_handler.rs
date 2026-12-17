@@ -5,7 +5,7 @@ use crate::guarantees_of_origin::{
 };
 use crate::helpers::{init_app, stop_app, ts};
 use gsy_offchain_storage::ewds_handler::{
-    handle_request, start_ewds_request_handler, validate_trades_query_range, EwdsHandlerConfig,
+    handle_request, start_ewds_inbox, validate_trades_query_range, EwdsHandlerConfig,
     INVALID_TIME_RANGE, MAX_TRADES_QUERY_RANGE_SECS, OPERATION_TOPIC_MISMATCH,
     TIME_RANGE_TOO_LARGE,
 };
@@ -20,6 +20,7 @@ use primitives::db_api_schema::trades::{
     ClearingResultSchema, ClearingStatus, DbTradeSchema, TradeParameters, TradeStatus,
 };
 use primitives::ewds::dto::{EwdsMeasurementDto, EwdsRequestEnvelope, EwdsSendMessageDto};
+use primitives::ewds::layout::EwdsChannelLayout;
 use primitives::ewds::{EwdsEventTopicConfig, EwdsOperation, EwdsTopicConfig};
 use primitives::offchain_storage::{OffchainStorageClient, OffchainStorageTransport};
 use primitives::utils::{
@@ -35,20 +36,84 @@ pub(crate) fn test_config(gateway_url: String) -> EwdsHandlerConfig {
     EwdsHandlerConfig {
         enabled: true,
         gateway_url,
-        request_fqcn: "gsy.requests.sub".to_string(),
-        response_fqcn: "gsy.responses.pub".to_string(),
-        event_subscribe_fqcn: "gsy.events.sub".to_string(),
         event_topics: EwdsEventTopicConfig::default(),
         topic_owner: "test.owner".to_string(),
         topic_version: "1.0.0".to_string(),
         request_client_id: "gsyoffchainstorage".to_string(),
         topics: EwdsTopicConfig::from_env(),
-        poll_interval_ms: 500,
-        event_poll_interval_ms: 500,
         request_batch_size: 100,
         response_send_timeout_ms: 1_000,
         request_max_age_ms: 60_000,
     }
+}
+
+/// A partner's channels as the gateway lists them: `X.sub` with what the partner sends,
+/// `X.pub` with what it receives.
+fn partner_channels(
+    partner: &str,
+    sub_topics: &[&str],
+    pub_topics: &[&str],
+) -> [serde_json::Value; 2] {
+    let channel = |channel_type: &str, topics: &[&str]| {
+        let topics = topics
+            .iter()
+            .map(|topic| json!({"topicName": topic, "owner": "test.owner"}))
+            .collect::<Vec<_>>();
+        json!({
+            "fqcn": format!("{}.{}", partner, channel_type),
+            "type": channel_type,
+            "conditions": {
+                "dids": ["did:ethr:ewc:0x1111111111111111111111111111111111111111"],
+                "topics": topics,
+            },
+        })
+    };
+    [channel("sub", sub_topics), channel("pub", pub_topics)]
+}
+
+/// GSY's own pair carries every request and response, TUM and R2M ask for orders, BLOOO for
+/// trades, and HSLU and AEM send their topology.
+pub(crate) fn test_layout() -> EwdsChannelLayout {
+    let topics = EwdsTopicConfig::from_env();
+    let all = EwdsOperation::ALL
+        .iter()
+        .flat_map(|operation| {
+            let pair = topics.for_operation(*operation);
+            [pair.request.clone(), pair.response.clone()]
+        })
+        .collect::<Vec<_>>();
+    let all = all.iter().map(String::as_str).collect::<Vec<_>>();
+    let topology = ["communityEvent", "facilityEvent", "siteEvent"];
+    let channels = [
+        partner_channels("gsy", &all, &all),
+        partner_channels(
+            "fos",
+            &["measurementsQuery", "ordersQuery", "facilitiesQuery"],
+            &[
+                "measurementsQueryResponse",
+                "ordersQueryResponse",
+                "facilitiesQueryResponse",
+                "tradesQueryResponse",
+            ],
+        ),
+        partner_channels("r2m", &["ordersQuery"], &["ordersQueryResponse"]),
+        partner_channels("blooo", &["tradesQuery"], &["tradesQueryResponse"]),
+        partner_channels("hslu", &topology, &[]),
+        partner_channels("aem", &topology, &[]),
+    ];
+    EwdsChannelLayout::new(
+        serde_json::from_value(json!(channels.concat())).unwrap(),
+        "test.owner",
+    )
+}
+
+/// Runs the inbox of `config` on the channels of [`test_layout`].
+pub(crate) fn spawn_inbox(
+    db: &gsy_offchain_storage::db::DatabaseWrapper,
+    config: EwdsHandlerConfig,
+) -> tokio::task::JoinHandle<()> {
+    let client = config.ewds_client().with_layout(test_layout());
+    tokio::spawn(start_ewds_inbox(db.clone(), config, client))
 }
 
 fn envelope(
@@ -118,7 +183,7 @@ async fn invalid_request_does_not_discard_the_rest_of_a_polled_batch() {
         .await;
     Mock::given(method("GET"))
         .and(path("/api/v2/messages"))
-        .and(query_param("fqcn", config.request_fqcn.as_str()))
+        .and(query_param("fqcn", "gsy.sub"))
         .and(query_param_is_missing("topicName"))
         .respond_with(
             ResponseTemplate::new(200).set_body_json(
@@ -137,7 +202,7 @@ async fn invalid_request_does_not_discard_the_rest_of_a_polled_batch() {
         .with_priority(1)
         .mount(&server)
         .await;
-    let worker = tokio::spawn(start_ewds_request_handler(app.db_wrapper.clone(), config));
+    let worker = spawn_inbox(&app.db_wrapper, config);
     let responses = tokio::time::timeout(std::time::Duration::from_secs(5), async {
         loop {
             let responses: Vec<serde_json::Value> = server
@@ -182,9 +247,15 @@ async fn orders_query_allows_an_open_ended_range() {
         json!({ "start_time": trades_time(0) }),
     );
 
-    handle_request(&app.db_wrapper, &config.ewds_client(), &config, env)
-        .await
-        .unwrap();
+    handle_request(
+        &app.db_wrapper,
+        &config.ewds_client(),
+        &config,
+        "gsy.pub",
+        env,
+    )
+    .await
+    .unwrap();
 
     assert!(captured_data(&server).await.is_empty());
 
@@ -204,9 +275,15 @@ async fn orders_and_trades_reject_malformed_time_filters() {
             let server = mock_gateway().await;
             let config = test_config(server.uri());
             let env = envelope(operation, "bad-time", payload);
-            handle_request(&app.db_wrapper, &config.ewds_client(), &config, env)
-                .await
-                .unwrap();
+            handle_request(
+                &app.db_wrapper,
+                &config.ewds_client(),
+                &config,
+                "gsy.pub",
+                env,
+            )
+            .await
+            .unwrap();
             assert_invalid_request(&server, "bad-time").await;
         }
     }
@@ -320,6 +397,7 @@ async fn market_queries_accept_uuid_case_variants_over_http_and_ewds() {
                 &app.db_wrapper,
                 &config.ewds_client(),
                 &config,
+                "gsy.pub",
                 envelope(operation, "market-format", json!({"marketId": query_id})),
             )
             .await
@@ -347,6 +425,7 @@ async fn market_queries_accept_uuid_case_variants_over_http_and_ewds() {
                 &app.db_wrapper,
                 &config.ewds_client(),
                 &config,
+                "gsy.pub",
                 envelope(operation, "invalid-market", json!({"marketId": query_id})),
             )
             .await
@@ -403,6 +482,7 @@ async fn each_read_query_answers_storage_failures() {
             &app.db_wrapper,
             &config.ewds_client(),
             &config,
+            "gsy.pub",
             envelope(operation, "storage-error", payload),
         )
         .await
@@ -450,6 +530,7 @@ async fn malformed_trade_returns_http_and_ewds_errors_instead_of_partial_results
         &app.db_wrapper,
         &config.ewds_client(),
         &config,
+        "gsy.pub",
         envelope(
             EwdsOperation::TradesQuery,
             "malformed-trade",
@@ -508,9 +589,15 @@ async fn run_trades_query(request_id: &str, payload: serde_json::Value) -> serde
         .unwrap();
 
     let env = envelope(EwdsOperation::TradesQuery, request_id, payload);
-    handle_request(&app.db_wrapper, &config.ewds_client(), &config, env)
-        .await
-        .unwrap();
+    handle_request(
+        &app.db_wrapper,
+        &config.ewds_client(),
+        &config,
+        "gsy.pub",
+        env,
+    )
+    .await
+    .unwrap();
     let response = captured_envelope(&server).await;
 
     stop_app(app).await;
@@ -683,9 +770,15 @@ async fn trades_query_filters_by_market_id() {
             payload.clone(),
         );
 
-        handle_request(&app.db_wrapper, &config.ewds_client(), &config, env)
-            .await
-            .unwrap();
+        handle_request(
+            &app.db_wrapper,
+            &config.ewds_client(),
+            &config,
+            "gsy.pub",
+            env,
+        )
+        .await
+        .unwrap();
         let data = captured_data(&server).await;
         assert_eq!(data.len(), 1, "{payload}");
         assert_eq!(data[0]["tradeId"], json!("TRADE-EWDS-A"), "{payload}");
@@ -708,9 +801,15 @@ async fn measurements_query_success() {
         json!({ "startTime": "1970-01-01T00:00:00Z", "endTime": "2286-11-20T17:46:39Z", "areaUuid": "facility-1" }),
     );
 
-    handle_request(&app.db_wrapper, &config.ewds_client(), &config, env)
-        .await
-        .unwrap();
+    handle_request(
+        &app.db_wrapper,
+        &config.ewds_client(),
+        &config,
+        "gsy.pub",
+        env,
+    )
+    .await
+    .unwrap();
     let _data = captured_data(&server).await;
 
     stop_app(app).await;
@@ -773,6 +872,7 @@ async fn measurement_queries_preserve_signed_energy_over_http_and_ewds() {
         &app.db_wrapper,
         &config.ewds_client(),
         &config,
+        "gsy.pub",
         envelope(
             EwdsOperation::MeasurementsQuery,
             "signed-measurements",
@@ -819,9 +919,15 @@ async fn measurements_query_bad_payload_errors() {
         json!({ "startTime": 0 }),
     );
 
-    handle_request(&app.db_wrapper, &config.ewds_client(), &config, env)
-        .await
-        .unwrap();
+    handle_request(
+        &app.db_wrapper,
+        &config.ewds_client(),
+        &config,
+        "gsy.pub",
+        env,
+    )
+    .await
+    .unwrap();
     assert_invalid_request(&server, "req-meas-bad").await;
 
     stop_app(app).await;
@@ -841,9 +947,15 @@ async fn clearing_results_query_success() {
         json!({ "marketId": "11111111-1111-4111-8111-111111111111" }),
     );
 
-    handle_request(&app.db_wrapper, &config.ewds_client(), &config, env)
-        .await
-        .unwrap();
+    handle_request(
+        &app.db_wrapper,
+        &config.ewds_client(),
+        &config,
+        "gsy.pub",
+        env,
+    )
+    .await
+    .unwrap();
     let _data = captured_data(&server).await;
 
     stop_app(app).await;
@@ -862,9 +974,15 @@ async fn clearing_results_query_bad_payload_errors() {
         json!({}),
     );
 
-    handle_request(&app.db_wrapper, &config.ewds_client(), &config, env)
-        .await
-        .unwrap();
+    handle_request(
+        &app.db_wrapper,
+        &config.ewds_client(),
+        &config,
+        "gsy.pub",
+        env,
+    )
+    .await
+    .unwrap();
     let response = captured_envelope(&server).await;
     assert_eq!(response["success"], false);
     assert_eq!(response["error"]["code"], "invalid_request");
@@ -905,9 +1023,15 @@ async fn run_markets_query(
     }
 
     let env = envelope(EwdsOperation::MarketsQuery, "req-markets", payload);
-    handle_request(&app.db_wrapper, &config.ewds_client(), &config, env)
-        .await
-        .unwrap();
+    handle_request(
+        &app.db_wrapper,
+        &config.ewds_client(),
+        &config,
+        "gsy.pub",
+        env,
+    )
+    .await
+    .unwrap();
     let data = captured_data(&server).await;
 
     stop_app(app).await;
@@ -1021,9 +1145,15 @@ async fn markets_query_rejects_a_padded_community_id() {
         json!({ "communityId": " community1 " }),
     );
 
-    handle_request(&app.db_wrapper, &config.ewds_client(), &config, env)
-        .await
-        .unwrap();
+    handle_request(
+        &app.db_wrapper,
+        &config.ewds_client(),
+        &config,
+        "gsy.pub",
+        env,
+    )
+    .await
+    .unwrap();
     assert_invalid_request(&server, "req-markets-bad").await;
 
     stop_app(app).await;
@@ -1065,9 +1195,15 @@ async fn markets_query_bad_payload_errors() {
 
         let env = envelope(EwdsOperation::MarketsQuery, "req-markets-bad", payload);
 
-        handle_request(&app.db_wrapper, &config.ewds_client(), &config, env)
-            .await
-            .unwrap();
+        handle_request(
+            &app.db_wrapper,
+            &config.ewds_client(),
+            &config,
+            "gsy.pub",
+            env,
+        )
+        .await
+        .unwrap();
         assert_invalid_request(&server, "req-markets-bad").await;
 
         stop_app(app).await;
@@ -1109,9 +1245,15 @@ async fn facilities_query_returns_all() {
         json!({}),
     );
 
-    handle_request(&app.db_wrapper, &config.ewds_client(), &config, env)
-        .await
-        .unwrap();
+    handle_request(
+        &app.db_wrapper,
+        &config.ewds_client(),
+        &config,
+        "gsy.pub",
+        env,
+    )
+    .await
+    .unwrap();
 
     let data = captured_data(&server).await;
     assert_eq!(data.len(), 2);
@@ -1138,9 +1280,15 @@ async fn facilities_query_empty_returns_empty() {
         json!({}),
     );
 
-    handle_request(&app.db_wrapper, &config.ewds_client(), &config, env)
-        .await
-        .unwrap();
+    handle_request(
+        &app.db_wrapper,
+        &config.ewds_client(),
+        &config,
+        "gsy.pub",
+        env,
+    )
+    .await
+    .unwrap();
 
     let data = captured_data(&server).await;
     assert!(data.is_empty());
@@ -1174,9 +1322,15 @@ async fn facilities_query_returns_only_the_latest_entries() {
         "req-facilities-latest",
         json!({}),
     );
-    handle_request(&app.db_wrapper, &config.ewds_client(), &config, env)
-        .await
-        .unwrap();
+    handle_request(
+        &app.db_wrapper,
+        &config.ewds_client(),
+        &config,
+        "gsy.pub",
+        env,
+    )
+    .await
+    .unwrap();
 
     let data = captured_data(&server).await;
     assert_eq!(data.len(), 1, "{data:?}");
@@ -1227,9 +1381,15 @@ async fn communities_query_returns_only_the_latest_entries() {
         "req-communities-latest",
         json!({}),
     );
-    handle_request(&app.db_wrapper, &config.ewds_client(), &config, env)
-        .await
-        .unwrap();
+    handle_request(
+        &app.db_wrapper,
+        &config.ewds_client(),
+        &config,
+        "gsy.pub",
+        env,
+    )
+    .await
+    .unwrap();
 
     let data = captured_data(&server).await;
     assert_eq!(data.len(), 1, "{data:?}");
@@ -1262,9 +1422,15 @@ async fn guarantees_of_origin_query_success() {
         "req-goo-1",
         json!({ "startTime": GOO_VERDICT_AT - 450, "endTime": GOO_VERDICT_AT + 450 }),
     );
-    handle_request(&app.db_wrapper, &config.ewds_client(), &config, env)
-        .await
-        .unwrap();
+    handle_request(
+        &app.db_wrapper,
+        &config.ewds_client(),
+        &config,
+        "gsy.pub",
+        env,
+    )
+    .await
+    .unwrap();
 
     let data = captured_data(&server).await;
     assert_eq!(data.len(), 1);
@@ -1306,9 +1472,15 @@ async fn guarantees_of_origin_query_accepts_snake_case_and_default_end() {
         "req-goo-snake",
         json!({ "start_time": GOO_VERDICT_AT - 450 }),
     );
-    handle_request(&app.db_wrapper, &config.ewds_client(), &config, env)
-        .await
-        .unwrap();
+    handle_request(
+        &app.db_wrapper,
+        &config.ewds_client(),
+        &config,
+        "gsy.pub",
+        env,
+    )
+    .await
+    .unwrap();
 
     let data = captured_data(&server).await;
     assert_eq!(data.len(), 1);
@@ -1327,9 +1499,15 @@ async fn guarantees_of_origin_query_empty_returns_empty() {
         "req-goo-empty",
         json!({ "startTime": 1_000 }),
     );
-    handle_request(&app.db_wrapper, &config.ewds_client(), &config, env)
-        .await
-        .unwrap();
+    handle_request(
+        &app.db_wrapper,
+        &config.ewds_client(),
+        &config,
+        "gsy.pub",
+        env,
+    )
+    .await
+    .unwrap();
 
     let data = captured_data(&server).await;
     assert!(data.is_empty());
@@ -1358,9 +1536,15 @@ async fn guarantees_of_origin_query_invalid_window_replies_with_an_error() {
         let env = envelope(EwdsOperation::GuaranteesOfOriginQuery, request_id, payload);
 
         // Answered, not errored: an erroring worker would re-poll the message forever.
-        handle_request(&app.db_wrapper, &config.ewds_client(), &config, env)
-            .await
-            .unwrap();
+        handle_request(
+            &app.db_wrapper,
+            &config.ewds_client(),
+            &config,
+            "gsy.pub",
+            env,
+        )
+        .await
+        .unwrap();
 
         let envelope = captured_goo_envelope(&server).await;
         assert_eq!(envelope["requestId"], json!(request_id));
@@ -1387,9 +1571,15 @@ async fn ids_query_success() {
         json!({ "offchainId": "offchain-abc" }),
     );
 
-    handle_request(&app.db_wrapper, &config.ewds_client(), &config, env)
-        .await
-        .unwrap();
+    handle_request(
+        &app.db_wrapper,
+        &config.ewds_client(),
+        &config,
+        "gsy.pub",
+        env,
+    )
+    .await
+    .unwrap();
 
     let data = captured_data(&server).await;
     // get_or_create returns exactly one mapping, sent as vec![data]
@@ -1415,6 +1605,7 @@ async fn ids_query_get_or_create_is_idempotent() {
         &app.db_wrapper,
         &config.ewds_client(),
         &config,
+        "gsy.pub",
         envelope(
             EwdsOperation::IdsQuery,
             "req-ids-create",
@@ -1444,6 +1635,7 @@ async fn ids_query_get_or_create_is_idempotent() {
         &app.db_wrapper,
         &config2.ewds_client(),
         &config2,
+        "gsy.pub",
         envelope(
             EwdsOperation::IdsQuery,
             "req-ids-again",
@@ -1470,16 +1662,22 @@ async fn ids_query_bad_payload_errors() {
         let server = mock_gateway().await;
         let config = test_config(server.uri());
         let env = envelope(EwdsOperation::IdsQuery, "req-ids-bad", payload);
-        handle_request(&app.db_wrapper, &config.ewds_client(), &config, env)
-            .await
-            .unwrap();
+        handle_request(
+            &app.db_wrapper,
+            &config.ewds_client(),
+            &config,
+            "gsy.pub",
+            env,
+        )
+        .await
+        .unwrap();
         assert_invalid_request(&server, "req-ids-bad").await;
     }
 
     stop_app(app).await;
 }
 
-// --- Request channel poller -----------------------------------------
+// --- Request polling ----------------------------------------------------
 
 fn request_message(topic_name: &str, request: &EwdsRequestEnvelope) -> serde_json::Value {
     request_message_published_secs_ago(topic_name, request, 1)
@@ -1520,8 +1718,8 @@ async fn request_handler_answers_every_request_of_one_channel_poll() {
     let server = mock_gateway().await;
     Mock::given(method("GET"))
         .and(path("/api/v2/messages"))
-        .and(query_param("fqcn", "gsy.requests.sub"))
-        .and(query_param("clientId", "gsyoffchainstoragerequests"))
+        .and(query_param("fqcn", "fos.sub"))
+        .and(query_param("clientId", "gsyoffchainstoragefossub"))
         .and(query_param_is_missing("topicName"))
         .and(query_param_is_missing("topicOwner"))
         .respond_with(ResponseTemplate::new(200).set_body_json(json!([
@@ -1565,10 +1763,7 @@ async fn request_handler_answers_every_request_of_one_channel_poll() {
         .mount(&server)
         .await;
 
-    let handler = tokio::spawn(start_ewds_request_handler(
-        app.db_wrapper.clone(),
-        test_config(server.uri()),
-    ));
+    let handler = spawn_inbox(&app.db_wrapper, test_config(server.uri()));
     for _ in 0..100 {
         if posted_messages(&server).await.len() >= 4 {
             break;
@@ -1579,6 +1774,7 @@ async fn request_handler_answers_every_request_of_one_channel_poll() {
     tokio::time::sleep(Duration::from_millis(200)).await;
     handler.abort();
     let responses = posted_messages(&server).await;
+    assert!(responses.iter().all(|response| response.fqcn == "fos.pub"));
 
     let mut answered = responses
         .iter()
@@ -1623,5 +1819,165 @@ async fn request_handler_answers_every_request_of_one_channel_poll() {
         ]
     );
 
+    stop_app(app).await;
+}
+
+/// Serves `requests` once on the subscribe channel `fqcn`, and nothing on any other poll.
+async fn serve_requests_once(server: &MockServer, fqcn: &str, requests: serde_json::Value) {
+    Mock::given(method("GET"))
+        .and(path("/api/v2/messages"))
+        .and(query_param("fqcn", fqcn))
+        .respond_with(ResponseTemplate::new(200).set_body_json(requests))
+        .up_to_n_times(1)
+        .mount(server)
+        .await;
+}
+
+async fn serve_nothing_else(server: &MockServer) {
+    Mock::given(method("GET"))
+        .and(path("/api/v2/messages"))
+        .respond_with(ResponseTemplate::new(200).set_body_json(json!([])))
+        .with_priority(10)
+        .mount(server)
+        .await;
+}
+
+/// Runs the inbox until the gateway received `expected` messages, gives a wrong extra message
+/// the chance to show up, and returns the channel, topic and request ID of each.
+async fn answers(
+    app: &crate::helpers::TestApp,
+    server: &MockServer,
+    expected: usize,
+) -> Vec<(String, String, String)> {
+    let inbox = spawn_inbox(&app.db_wrapper, test_config(server.uri()));
+    for _ in 0..100 {
+        if posted_messages(server).await.len() >= expected {
+            break;
+        }
+        tokio::time::sleep(Duration::from_millis(50)).await;
+    }
+    tokio::time::sleep(Duration::from_millis(200)).await;
+    inbox.abort();
+    let mut answers = posted_messages(server)
+        .await
+        .into_iter()
+        .map(|message| {
+            let payload: serde_json::Value = serde_json::from_str(&message.payload).unwrap();
+            (
+                message.fqcn,
+                message.topic_name,
+                payload["requestId"].as_str().unwrap().to_string(),
+            )
+        })
+        .collect::<Vec<_>>();
+    answers.sort();
+    answers
+}
+
+#[tokio::test]
+async fn a_request_is_answered_only_on_the_channel_of_the_partner_that_sent_it() {
+    let app = init_app().await;
+    let server = mock_gateway().await;
+    for (partner, request_id) in [("fos", "req-fos"), ("r2m", "req-r2m")] {
+        serve_requests_once(
+            &server,
+            &format!("{}.sub", partner),
+            json!([request_message(
+                "ordersQuery",
+                &envelope(EwdsOperation::OrdersQuery, request_id, json!({})),
+            )]),
+        )
+        .await;
+    }
+    serve_nothing_else(&server).await;
+
+    let answers = answers(&app, &server, 2).await;
+
+    assert_eq!(
+        answers,
+        [
+            ("fos.pub", "ordersQueryResponse", "req-fos"),
+            ("r2m.pub", "ordersQueryResponse", "req-r2m"),
+        ]
+        .map(|(fqcn, topic, request_id)| (
+            fqcn.to_string(),
+            topic.to_string(),
+            request_id.to_string()
+        ))
+    );
+    stop_app(app).await;
+}
+
+#[tokio::test]
+async fn a_request_for_another_operation_is_dropped_when_its_channel_cannot_carry_the_answer() {
+    let app = init_app().await;
+    let server = mock_gateway().await;
+    serve_requests_once(
+        &server,
+        "blooo.sub",
+        json!([
+            // Its answer would go on ordersQueryResponse, which blooo.pub does not carry.
+            request_message(
+                "tradesQuery",
+                &envelope(EwdsOperation::OrdersQuery, "req-mismatch", json!({})),
+            ),
+            request_message(
+                "tradesQuery",
+                &envelope(EwdsOperation::TradesQuery, "req-trades", json!({})),
+            ),
+        ]),
+    )
+    .await;
+    serve_nothing_else(&server).await;
+
+    let answers = answers(&app, &server, 1).await;
+
+    assert_eq!(
+        answers,
+        [(
+            "blooo.pub".to_string(),
+            "tradesQueryResponse".to_string(),
+            "req-trades".to_string()
+        )]
+    );
+    stop_app(app).await;
+}
+
+#[tokio::test]
+async fn internal_requests_are_answered_on_gsy_pub_and_the_responses_on_gsy_sub_ignored() {
+    let app = init_app().await;
+    let server = mock_gateway().await;
+    // gsy.sub carries GSY's requests and the responses to them, the storage's own included.
+    let response = json!({"requestId": "req-earlier", "success": true, "data": []});
+    serve_requests_once(
+        &server,
+        "gsy.sub",
+        json!([
+            {
+                "topicName": "ordersQueryResponse",
+                "topicOwner": "test.owner",
+                "payload": response.to_string(),
+            },
+            // Without a topic, a response is routed by its payload, where it has no operation.
+            {"topicOwner": "test.owner", "payload": response.to_string()},
+            request_message(
+                "ordersQuery",
+                &envelope(EwdsOperation::OrdersQuery, "req-internal", json!({})),
+            ),
+        ]),
+    )
+    .await;
+    serve_nothing_else(&server).await;
+
+    let answers = answers(&app, &server, 1).await;
+
+    assert_eq!(
+        answers,
+        [(
+            "gsy.pub".to_string(),
+            "ordersQueryResponse".to_string(),
+            "req-internal".to_string()
+        )]
+    );
     stop_app(app).await;
 }

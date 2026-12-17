@@ -1,21 +1,20 @@
 use crate::certificates::query::{guarantees_of_origin, validate_window};
 use crate::db::DatabaseWrapper;
+use crate::ewds_event_handler::{handle_event, PUBLISHED_EVENT_TYPES, SUBSCRIBED_EVENT_TYPES};
 use anyhow::Result;
 use chrono::{DateTime, Utc};
-use futures::future::{join, join_all};
+use futures::future::{join3, join_all};
 use primitives::certificates::LocalOriginRecord;
 use primitives::db_api_schema::profiles::{MeasurementPointType, MeasurementSchema};
-use primitives::ewds::channel::{
-    route_request_by_operation, EwdsChannelPoller, EwdsChannelPollerConfig,
-};
 use primitives::ewds::dto::{
     EwdsClearingResultDto, EwdsCommunityDto, EwdsErrorPayload, EwdsFacilityDto, EwdsInboundMessage,
     EwdsMarketDto, EwdsMeasurementDto, EwdsOrderDto, EwdsRequestEnvelope, EwdsResponseEnvelope,
     EwdsTradeDto, FacilityMarketValidationRequest, FacilityMarketValidationResult, IdMappingDto,
 };
+use primitives::ewds::inbox::EwdsInbox;
 use primitives::ewds::{
-    client_id_for_suffix, env_var, remember_id, EwdsClient, EwdsClientConfig, EwdsEventTopicConfig,
-    EwdsEventType, EwdsOperation, EwdsTopicConfig,
+    env_var, remember_id, EwdsClient, EwdsClientConfig, EwdsEventTopicConfig, EwdsEventType,
+    EwdsOperation, EwdsTopicConfig,
 };
 use primitives::utils::{normalize_uuid, opt_rfc3339_to_datetime, validate_offchain_actor_id};
 use serde::{Deserialize, Serialize};
@@ -32,16 +31,12 @@ use tracing::{error, info, info_span, warn, Instrument};
 pub struct EwdsHandlerConfig {
     pub enabled: bool,
     pub gateway_url: String,
-    pub request_fqcn: String,
-    pub response_fqcn: String,
-    pub event_subscribe_fqcn: String,
     pub event_topics: EwdsEventTopicConfig,
     pub topic_owner: String,
     pub topic_version: String,
     pub request_client_id: String,
     pub topics: EwdsTopicConfig,
-    pub poll_interval_ms: u64,
-    pub event_poll_interval_ms: u64,
+    /// How many messages one poll of a subscribe channel fetches at most, over all its topics.
     pub request_batch_size: u32,
     pub response_send_timeout_ms: u64,
     /// Requests published longer ago than this are skipped: their senders have stopped waiting
@@ -58,15 +53,6 @@ impl EwdsHandlerConfig {
             })
             .unwrap_or(false);
 
-        let poll_interval_ms = std::env::var("EWDS_HANDLER_POLL_INTERVAL_MS")
-            .ok()
-            .and_then(|value| value.parse::<u64>().ok())
-            .unwrap_or(1_000);
-        let event_poll_interval_ms = std::env::var("EWDS_EVENT_POLL_INTERVAL_MS")
-            .ok()
-            .and_then(|value| value.parse::<u64>().ok())
-            .unwrap_or(1_000);
-
         let request_batch_size = std::env::var("EWDS_HANDLER_BATCH_SIZE")
             .ok()
             .and_then(|value| value.parse::<u32>().ok())
@@ -76,22 +62,10 @@ impl EwdsHandlerConfig {
             .and_then(|value| value.parse::<u64>().ok())
             .unwrap_or(60_000);
 
-        let request_fqcn = env_var("EWDS_REQUEST_SUBSCRIBE_FQCN")
-            .or_else(|| env_var("EWDS_REQUEST_FQCN"))
-            .unwrap_or_else(|| "gsy.intelligent.requests.sub".to_string());
-        let response_fqcn = env_var("EWDS_RESPONSE_PUBLISH_FQCN")
-            .or_else(|| env_var("EWDS_RESPONSE_FQCN"))
-            .unwrap_or_else(|| "gsy.intelligent.responses.pub".to_string());
-        let event_subscribe_fqcn = env_var("EWDS_EVENT_SUBSCRIBE_FQCN")
-            .unwrap_or_else(|| "gsy.intelligent.events.sub".to_string());
-
         Self {
             enabled,
             gateway_url: std::env::var("EWDS_GATEWAY_URL")
                 .unwrap_or_else(|_| "http://ewds-gateway-api:3333".to_string()),
-            request_fqcn,
-            response_fqcn,
-            event_subscribe_fqcn,
             event_topics: EwdsEventTopicConfig::from_env(),
             topic_owner: std::env::var("EWDS_TOPIC_OWNER")
                 .unwrap_or_else(|_| "integration.apps.intelligent.auth.ewc".to_string()),
@@ -101,8 +75,6 @@ impl EwdsHandlerConfig {
                 .or_else(|| env_var("EWDS_OFFCHAIN_STORAGE_CLIENT_ID"))
                 .unwrap_or_else(|| "gsyoffchainstorage".to_string()),
             topics: EwdsTopicConfig::from_env(),
-            poll_interval_ms,
-            event_poll_interval_ms,
             request_batch_size,
             response_send_timeout_ms,
             // The senders wait `EWDS_RESPONSE_TIMEOUT_MS` for a response, too.
@@ -117,8 +89,9 @@ impl EwdsHandlerConfig {
         self.event_topics.for_event_type(event_type)
     }
 
-    /// The gateway client that publishes responses and events and polls events. The off-chain
-    /// storage sends no queries, so the query settings keep their defaults.
+    /// The gateway client that polls requests and events and publishes responses and events.
+    /// The off-chain storage sends no queries, so the query settings keep their defaults. Its
+    /// clones share the channel layout, which is read once, on first use.
     pub fn ewds_client(&self) -> EwdsClient {
         EwdsClient::new(EwdsClientConfig {
             gateway_base: self.gateway_url.clone(),
@@ -126,9 +99,8 @@ impl EwdsHandlerConfig {
             topic_version: self.topic_version.clone(),
             consumer_client_id: self.request_client_id.clone(),
             timeout_ms: self.response_send_timeout_ms,
-            event_poll_interval_ms: self.event_poll_interval_ms,
-            event_subscribe_fqcn: self.event_subscribe_fqcn.clone(),
             event_batch_size: self.request_batch_size,
+            topics: self.topics.clone(),
             event_topics: self.event_topics.clone(),
             ..EwdsClientConfig::from_env(
                 "EWDS_REQUEST_CLIENT_ID",
@@ -274,46 +246,82 @@ struct MarketsQueryPayload {
     end_time: Option<String>,
 }
 
-pub async fn start_ewds_request_handler(db: DatabaseWrapper, config: EwdsHandlerConfig) {
-    info!(
-        gateway = %config.gateway_url,
-        request_fqcn = %config.request_fqcn,
-        response_fqcn = %config.response_fqcn,
-        "Starting EWDS request handler"
-    );
+/// Polls the subscribe channels that carry the requests the off-chain storage answers or the
+/// events it stores, one poller per channel, and handles them on one queue per channel and topic:
+/// a slow request or a failing event of one partner does not hold up another's. A request is
+/// answered on the publish channel of the partner that sent it. Runs until the task is dropped.
+pub async fn start_ewds_inbox(db: DatabaseWrapper, config: EwdsHandlerConfig, client: EwdsClient) {
+    info!(gateway = %config.gateway_url, "Starting EWDS inbox");
 
-    let client = config.ewds_client();
-    let mut poller = request_channel_poller(&config);
-    let workers = EwdsOperation::ALL
+    // The request topics count as consumed; the inbox itself logs a request channel whose reply
+    // channel lacks the response topic.
+    let consumed = SUBSCRIBED_EVENT_TYPES
+        .iter()
+        .map(|event_type| config.event_topic(*event_type))
+        .chain(
+            EwdsOperation::ALL
+                .iter()
+                .map(|operation| config.topics.for_operation(*operation).request.as_str()),
+        )
+        .collect::<Vec<_>>();
+    let published = PUBLISHED_EVENT_TYPES
+        .iter()
+        .map(|event_type| config.event_topic(*event_type))
+        .collect::<Vec<_>>();
+    client.layout().await.check(&consumed, &[], &published);
+
+    let mut inbox = EwdsInbox::new(&client).await;
+    let request_routes = EwdsOperation::ALL
         .into_iter()
-        .map(|operation| {
-            let requests = poller.route(config.topics.for_operation(operation).request.as_str());
-            run_operation_worker(&db, &client, &config, operation, requests)
+        .flat_map(|operation| {
+            inbox
+                .request_routes(operation)
+                .into_iter()
+                .map(move |(reply_fqcn, requests)| (operation, reply_fqcn, requests))
         })
         .collect::<Vec<_>>();
-    join(poller.run(), join_all(workers)).await;
+    let event_routes = SUBSCRIBED_EVENT_TYPES
+        .into_iter()
+        .flat_map(|event_type| {
+            inbox
+                .event_routes(event_type)
+                .into_iter()
+                .map(move |(fqcn, events)| (event_type, fqcn, events))
+        })
+        .collect::<Vec<_>>();
+
+    let (db, client, config) = (&db, &client, &config);
+    let request_workers =
+        request_routes
+            .into_iter()
+            .map(|(operation, reply_fqcn, requests)| async move {
+                run_operation_worker(db, client, config, operation, &reply_fqcn, requests).await
+            });
+    let handle = |envelope| handle_event(db, envelope);
+    let handle = &handle;
+    let event_workers = event_routes
+        .into_iter()
+        .map(|(event_type, fqcn, events)| async move {
+            client
+                .run_event_worker(event_type, &fqcn, events, handle)
+                .await
+        });
+    join3(
+        inbox.run(),
+        join_all(request_workers),
+        join_all(event_workers),
+    )
+    .await;
 }
 
-/// The poller of the request channel. Every operation's request topic gets its own queue, so a
-/// slow request or a response that waits for a retry only holds up requests of its operation.
-fn request_channel_poller(config: &EwdsHandlerConfig) -> EwdsChannelPoller {
-    EwdsChannelPoller::new(EwdsChannelPollerConfig {
-        gateway_base: config.gateway_url.clone(),
-        fqcn: config.request_fqcn.clone(),
-        client_id: client_id_for_suffix(config.request_client_id.as_str(), "requests"),
-        topic_owner: config.topic_owner.clone(),
-        batch_size: config.request_batch_size,
-        poll_interval_ms: config.poll_interval_ms,
-    })
-    .with_fallback_router(route_request_by_operation(config.topics.clone()))
-}
-
-/// Answers the requests the poller routes to the request topic of `operation`, in order.
+/// Answers the requests of one partner's channel on the request topic of `operation`, in order,
+/// on `reply_fqcn`, the partner's publish channel.
 async fn run_operation_worker(
     db: &DatabaseWrapper,
     client: &EwdsClient,
     config: &EwdsHandlerConfig,
     operation: EwdsOperation,
+    reply_fqcn: &str,
     mut requests: UnboundedReceiver<EwdsInboundMessage>,
 ) {
     let mut seen_request_ids: HashSet<String> = HashSet::new();
@@ -325,9 +333,10 @@ async fn run_operation_worker(
             .age_at(SystemTime::now())
             .filter(|age| *age > max_age)
         {
-            // Answering would only flood the response topic, which every requester reads.
+            // Its sender has stopped waiting, so a response would only add to its backlog.
             info!(
                 %operation,
+                reply_fqcn,
                 transaction_id = message.transaction_id.as_deref().unwrap_or_default(),
                 age_secs = age.as_secs(),
                 "Skipping stale EWDS request"
@@ -350,9 +359,9 @@ async fn run_operation_worker(
         let span = info_span!("ewds_request", %request_id, operation = %envelope.operation);
         async {
             let result = if envelope.operation == operation {
-                handle_request(db, client, config, envelope).await
+                handle_request(db, client, config, reply_fqcn, envelope).await
             } else {
-                reject_mismatched_operation(client, config, operation, envelope).await
+                reject_mismatched_operation(client, config, operation, reply_fqcn, envelope).await
             };
             // The gateway has already acknowledged the request, so a failure cannot be
             // redelivered; log it and carry on with the next request.
@@ -369,14 +378,29 @@ async fn run_operation_worker(
 pub const OPERATION_TOPIC_MISMATCH: &str = "OPERATION_TOPIC_MISMATCH";
 
 /// Answers a request whose `operation` doesn't belong to the topic it arrived on with an error,
-/// on the response topic of its `operation`, where the requester waits.
+/// on the response topic of its `operation`, where the requester waits. If `reply_fqcn` does
+/// not carry that topic, the partner cannot receive it, and the request is only logged.
 async fn reject_mismatched_operation(
     client: &EwdsClient,
     config: &EwdsHandlerConfig,
     topic_operation: EwdsOperation,
+    reply_fqcn: &str,
     envelope: EwdsRequestEnvelope,
 ) -> Result<()> {
     let topics = config.topics.for_operation(envelope.operation);
+    let reply_channels = client
+        .layout()
+        .await
+        .publish_channels_carrying(&topics.response);
+    if !reply_channels.contains(&reply_fqcn) {
+        warn!(
+            reply_fqcn,
+            response_topic = %topics.response,
+            topic = %config.topics.for_operation(topic_operation).request,
+            "Dropping an EWDS request sent on the topic of another operation; its sender's channel does not carry the response topic"
+        );
+        return Ok(());
+    }
     let error = EwdsErrorPayload {
         code: OPERATION_TOPIC_MISMATCH.to_string(),
         message: format!(
@@ -388,7 +412,7 @@ async fn reject_mismatched_operation(
     };
     send_response(
         client,
-        config,
+        reply_fqcn,
         envelope.request_id,
         &topics.response,
         Err(error),
@@ -399,11 +423,12 @@ async fn reject_mismatched_operation(
 /// What a request is answered with: its records, or the error that rejects it.
 type QueryResult<T> = Result<Vec<T>, EwdsErrorPayload>;
 
-/// Answers a request on the response topic of its operation.
+/// Answers a request on the response topic of its operation, on channel `reply_fqcn`.
 pub async fn handle_request(
     db: &DatabaseWrapper,
     client: &EwdsClient,
     config: &EwdsHandlerConfig,
+    reply_fqcn: &str,
     envelope: EwdsRequestEnvelope,
 ) -> Result<()> {
     let EwdsRequestEnvelope {
@@ -412,7 +437,7 @@ pub async fn handle_request(
         payload,
     } = envelope;
     let response_topic = &config.topics.for_operation(operation).response;
-    info!(response_topic, "Handling EWDS request");
+    info!(response_topic, reply_fqcn, "Handling EWDS request");
 
     let response = match operation {
         EwdsOperation::OrdersQuery => encode_records(&request_id, orders_query(db, payload).await),
@@ -436,7 +461,7 @@ pub async fn handle_request(
             encode_records(&request_id, guarantees_of_origin_query(db, payload).await)
         }
     };
-    send_response(client, config, request_id, response_topic, response).await
+    send_response(client, reply_fqcn, request_id, response_topic, response).await
 }
 
 async fn orders_query(db: &DatabaseWrapper, payload: Value) -> QueryResult<EwdsOrderDto> {
@@ -682,12 +707,12 @@ fn storage_unavailable(error: anyhow::Error) -> EwdsErrorPayload {
     }
 }
 
-/// Publishes the response to a request on `topic_name`. Polling has acknowledged the request,
-/// so it cannot be redelivered: a rejected request is answered too, with `success: false`,
-/// rather than left for its sender to time out on.
+/// Publishes the response to a request on `topic_name` of channel `fqcn`. Polling has
+/// acknowledged the request, so it cannot be redelivered: a rejected request is answered too,
+/// with `success: false`, rather than left for its sender to time out on.
 async fn send_response(
     client: &EwdsClient,
-    config: &EwdsHandlerConfig,
+    fqcn: &str,
     request_id: String,
     topic_name: &str,
     response: Result<String, EwdsErrorPayload>,
@@ -710,7 +735,5 @@ async fn send_response(
         }
     };
 
-    client
-        .publish(&config.response_fqcn, topic_name, &request_id, payload)
-        .await
+    client.publish(fqcn, topic_name, &request_id, payload).await
 }

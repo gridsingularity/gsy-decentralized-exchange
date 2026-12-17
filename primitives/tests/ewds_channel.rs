@@ -1,6 +1,6 @@
 use primitives::ewds::channel::{
-    route_event_by_type, route_request_by_operation, EwdsChannelPoller, EwdsChannelPollerConfig,
-    EwdsDispatch,
+    route_by_payload, route_event_by_type, route_request_by_operation, EwdsChannelPoller,
+    EwdsChannelPollerConfig, EwdsDispatch,
 };
 use primitives::ewds::dto::{EwdsEventEnvelope, EwdsInboundMessage, EwdsRequestEnvelope};
 use primitives::ewds::{EwdsEventTopicConfig, EwdsEventType, EwdsOperation, EwdsTopicConfig};
@@ -13,13 +13,17 @@ use wiremock::{Mock, MockServer, ResponseTemplate};
 fn config(gateway_base: &str) -> EwdsChannelPollerConfig {
     EwdsChannelPollerConfig {
         gateway_base: gateway_base.to_string(),
-        fqcn: "gsy.events.sub".to_string(),
+        fqcn: "hslu.sub".to_string(),
         client_id: "testclientevents".to_string(),
         topic_owner: "test.owner".to_string(),
         batch_size: 50,
-        poll_interval_ms: 10,
+        poll_interval: None,
     }
 }
+
+/// The interval of a route that the tests wait for.
+const FAST: Duration = Duration::from_millis(10);
+const SLOW: Duration = Duration::from_secs(60);
 
 /// A message in the shape the gateway returns it.
 fn gateway_message(id: &str, topic_name: &str, topic_owner: &str) -> Value {
@@ -79,7 +83,7 @@ async fn poll_reads_the_whole_channel_without_topic_or_owner() {
     let server = MockServer::start().await;
     Mock::given(method("GET"))
         .and(path("/api/v2/messages"))
-        .and(query_param("fqcn", "gsy.events.sub"))
+        .and(query_param("fqcn", "hslu.sub"))
         .and(query_param("amount", "50"))
         .and(query_param("clientId", "testclientevents"))
         .and(query_param_is_missing("topicName"))
@@ -142,8 +146,8 @@ async fn poller_routes_each_topic_to_its_own_queue_in_order() {
     serve_nothing_afterwards(&server).await;
 
     let mut poller = EwdsChannelPoller::new(config(&server.uri()));
-    let mut orders = poller.route("order");
-    let mut sites = poller.route("site");
+    let mut orders = poller.route("order", FAST);
+    let mut sites = poller.route("site", FAST);
     let task = tokio::spawn(poller.run());
 
     assert_eq!(
@@ -185,10 +189,9 @@ async fn poller_fetches_the_next_batch_at_once_when_a_poll_returns_a_full_batch(
 
     let mut poller = EwdsChannelPoller::new(EwdsChannelPollerConfig {
         batch_size: 2,
-        poll_interval_ms: 60_000,
         ..config(&server.uri())
     });
-    let mut orders = poller.route("order");
+    let mut orders = poller.route("order", SLOW);
     let task = tokio::spawn(poller.run());
 
     // With a 60 s interval, order-3 only arrives in time if the full batch is followed at once.
@@ -224,11 +227,79 @@ async fn poller_keeps_polling_after_a_failed_poll() {
     serve_nothing_afterwards(&server).await;
 
     let mut poller = EwdsChannelPoller::new(config(&server.uri()));
-    let mut orders = poller.route("order");
+    let mut orders = poller.route("order", FAST);
     let task = tokio::spawn(poller.run());
 
     assert_eq!(receive_ids(&mut orders, 1).await, vec!["order-1"]);
     task.abort();
+}
+
+#[test]
+fn poller_polls_at_the_shortest_interval_of_its_routes() {
+    let mut poller = EwdsChannelPoller::new(config("http://unused"));
+    let _sites = poller.route("siteEvent", Duration::from_secs(900));
+    let _orders = poller.route("newOrdersEvent", Duration::from_secs(1));
+    let _trades = poller.route("tradesQuery", Duration::from_secs(30));
+
+    assert_eq!(poller.poll_interval(), Duration::from_secs(1));
+}
+
+#[test]
+fn a_fixed_poll_interval_wins_over_the_routes() {
+    let mut poller = EwdsChannelPoller::new(EwdsChannelPollerConfig {
+        poll_interval: Some(Duration::from_secs(30)),
+        ..config("http://unused")
+    });
+    let _trades = poller.route("tradesQuery", Duration::from_secs(1));
+
+    assert_eq!(poller.poll_interval(), Duration::from_secs(30));
+}
+
+#[tokio::test]
+async fn poller_waits_the_shortest_interval_of_its_routes_between_polls() {
+    let server = MockServer::start().await;
+    serve_once(&server, json!([])).await;
+    Mock::given(method("GET"))
+        .and(path("/api/v2/messages"))
+        .respond_with(
+            ResponseTemplate::new(200).set_body_json(json!([gateway_message(
+                "order-1",
+                "order",
+                "test.owner"
+            ),])),
+        )
+        .up_to_n_times(1)
+        .with_priority(5)
+        .mount(&server)
+        .await;
+    serve_nothing_afterwards(&server).await;
+
+    let mut poller = EwdsChannelPoller::new(config(&server.uri()));
+    let mut orders = poller.route("order", SLOW);
+    let _sites = poller.route("site", FAST);
+    let task = tokio::spawn(poller.run());
+
+    // The first poll is empty, so order-1 only arrives in time if the poller waits the site
+    // route's 10 ms rather than the order route's 60 s.
+    assert_eq!(receive_ids(&mut orders, 1).await, vec!["order-1"]);
+    task.abort();
+}
+
+#[tokio::test]
+async fn poller_with_a_fixed_interval_does_not_poll_at_its_routes_interval() {
+    let server = MockServer::start().await;
+    serve_nothing_afterwards(&server).await;
+
+    let mut poller = EwdsChannelPoller::new(EwdsChannelPollerConfig {
+        poll_interval: Some(SLOW),
+        ..config(&server.uri())
+    });
+    let _orders = poller.route("order", FAST);
+    let task = tokio::spawn(poller.run());
+    tokio::time::sleep(Duration::from_millis(200)).await;
+    task.abort();
+
+    assert_eq!(server.received_requests().await.unwrap().len(), 1);
 }
 
 #[tokio::test]
@@ -237,8 +308,8 @@ async fn poller_stops_when_no_route_is_consumed_any_more() {
     serve_nothing_afterwards(&server).await;
 
     let mut poller = EwdsChannelPoller::new(config(&server.uri()));
-    drop(poller.route("order"));
-    drop(poller.route("site"));
+    drop(poller.route("order", FAST));
+    drop(poller.route("site", FAST));
 
     tokio::time::timeout(Duration::from_secs(2), poller.run())
         .await
@@ -248,8 +319,8 @@ async fn poller_stops_when_no_route_is_consumed_any_more() {
 #[test]
 fn dispatch_reports_what_happened_to_a_message() {
     let mut poller = EwdsChannelPoller::new(config("http://unused"));
-    let _orders = poller.route("order");
-    drop(poller.route("site"));
+    let _orders = poller.route("order", FAST);
+    drop(poller.route("site", FAST));
     let message = |topic: Option<&str>, owner: Option<&str>| EwdsInboundMessage {
         payload: "{}".to_string(),
         topic_name: topic.map(str::to_string),
@@ -288,7 +359,7 @@ fn dispatch_reports_what_happened_to_a_message() {
 fn messages_without_a_topic_are_routed_by_their_event_type() {
     let mut poller = EwdsChannelPoller::new(config("http://unused"))
         .with_fallback_router(route_event_by_type(EwdsEventTopicConfig::default()));
-    let mut facilities = poller.route("facilityEvent");
+    let mut facilities = poller.route("facilityEvent", FAST);
     let event = EwdsEventEnvelope {
         event_id: "event-1".to_string(),
         event_type: EwdsEventType::Facility,
@@ -315,7 +386,7 @@ fn messages_without_a_topic_are_routed_by_their_event_type() {
 fn messages_without_a_topic_are_routed_by_their_operation() {
     let mut poller = EwdsChannelPoller::new(config("http://unused"))
         .with_fallback_router(route_request_by_operation(EwdsTopicConfig::default()));
-    let mut trades = poller.route("tradesQuery");
+    let mut trades = poller.route("tradesQuery", FAST);
     let request = EwdsRequestEnvelope {
         request_id: "request-1".to_string(),
         operation: EwdsOperation::TradesQuery,
@@ -328,6 +399,46 @@ fn messages_without_a_topic_are_routed_by_their_operation() {
 
     assert_eq!(dispatched, EwdsDispatch::Routed("tradesQuery".to_string()));
     assert!(trades.try_recv().is_ok());
+}
+
+#[test]
+fn messages_without_a_topic_are_routed_by_their_payload_on_a_channel_with_both_kinds() {
+    let mut poller = EwdsChannelPoller::new(config("http://unused")).with_fallback_router(
+        route_by_payload(EwdsTopicConfig::default(), EwdsEventTopicConfig::default()),
+    );
+    let _trades = poller.route("tradesQuery", FAST);
+    let _sites = poller.route("siteEvent", FAST);
+    let request = EwdsRequestEnvelope {
+        request_id: "request-1".to_string(),
+        operation: EwdsOperation::TradesQuery,
+        payload: json!({}),
+    };
+    let event = EwdsEventEnvelope {
+        event_id: "event-1".to_string(),
+        event_type: EwdsEventType::Site,
+        occurred_at: "2026-10-08T10:00:00Z".to_string(),
+        data: json!([]),
+    };
+
+    assert_eq!(
+        poller.dispatch(message_without_topic(
+            serde_json::to_string(&request).unwrap()
+        )),
+        EwdsDispatch::Routed("tradesQuery".to_string())
+    );
+    assert_eq!(
+        poller.dispatch(message_without_topic(
+            serde_json::to_string(&event).unwrap()
+        )),
+        EwdsDispatch::Routed("siteEvent".to_string())
+    );
+    // A response is neither, so it stays unrouted.
+    assert_eq!(
+        poller.dispatch(message_without_topic(
+            json!({"requestId": "request-1", "success": true, "data": []}).to_string()
+        )),
+        EwdsDispatch::Unrouted(None)
+    );
 }
 
 /// A response of the real gateway to a channel poll without `topicName`/`topicOwner`, trimmed:
@@ -349,8 +460,8 @@ async fn poller_routes_a_recorded_gateway_response() {
         topic_owner: "integration.apps.intelligent.auth.ewc".to_string(),
         ..config(&server.uri())
     });
-    let mut ids = poller.route("idsQueryTestResponse");
-    let mut trades = poller.route("tradesQueryTestResponse");
+    let mut ids = poller.route("idsQueryTestResponse", FAST);
+    let mut trades = poller.route("tradesQueryTestResponse", FAST);
     let task = tokio::spawn(poller.run());
 
     let id_response = ids.recv().await.unwrap();

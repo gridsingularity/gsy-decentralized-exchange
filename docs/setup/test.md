@@ -368,12 +368,19 @@ docker compose --env-file .env.ewds.local \
   e2e-tests
 ```
 
-Configure the channels and topics from
-`scripts/ewds_channel_topic_handler.sh` before running the EWDS matrix:
+Create the e2e channel pair before running the EWDS matrix (see
+[Per-Partner Channels from the Sheet](docker.md#per-partner-channels-from-the-sheet)
+for `scripts/ewds_dids.json`):
 
-- `gsy.intelligent.requests.pub` / `gsy.intelligent.requests.sub`
-- `gsy.intelligent.responses.pub` / `gsy.intelligent.responses.sub`
-- `gsy.intelligent.events.pub` / `gsy.intelligent.events.sub`
+```bash
+python3 scripts/ewds_channels.py --test-channels --channel gsy.test.pub --channel gsy.test.sub
+```
+
+`gsy.test.pub` / `gsy.test.sub` are restricted to GSY's own DID and carry the
+test variant of every topic below. On them, the e2e runner stands in for TUM,
+R2M and the pilots. The services find the pair by the test topic names that the
+e2e compose file configures. All test topics share one sub channel, so it is
+polled every second.
 
 Request/response topic pairs (including the E2E variants):
 
@@ -415,8 +422,7 @@ runs its EWDS subscriber. Both paths derive actor hashes locally with the shared
 `ACTOR_ID_HASH_KEY`, without forward ID-service requests. Custom HTTP orders also
 check preferred-owner registration and use UUIDv4 bytes for generated order IDs.
 The runner uses `EWDS_E2E_COMMUNITY_CLIENT_ID` (default `gsye2ecommunityclient`) for
-community-client EWDS queries, separately from the live subscriber's consumer ID; the
-local gateway must accept that client ID on the response channels.
+community-client EWDS queries, separately from the live subscriber's consumer ID.
 
 Between scenarios, the runner clears collection contents without dropping unique
 indexes. Delivery verification requires measurements from both the buyer's and
@@ -436,7 +442,6 @@ the asynchronous DDHub broker path:
 EWDS_RESPONSE_TIMEOUT_MS=60000
 EWDS_RESPONSE_POLL_INTERVAL_MS=1000
 EWDS_EMPTY_RESPONSE_GRACE_MS=10000
-EWDS_HANDLER_POLL_INTERVAL_MS=1000
 EWDS_HANDLER_BATCH_SIZE=100
 EWDS_RATE_LIMIT_BACKOFF_MS=2000
 EWDS_RATE_LIMIT_MAX_BACKOFF_MS=30000
@@ -464,7 +469,6 @@ Important EWDS variables for test runs:
 - `EWDS_RESPONSE_TIMEOUT_MS`
 - `EWDS_RESPONSE_POLL_INTERVAL_MS`
 - `EWDS_EMPTY_RESPONSE_GRACE_MS`
-- `EWDS_HANDLER_POLL_INTERVAL_MS`
 - `EWDS_HANDLER_BATCH_SIZE`
 - `EWDS_RATE_LIMIT_BACKOFF_MS`
 - `EWDS_RATE_LIMIT_MAX_BACKOFF_MS`
@@ -472,7 +476,7 @@ Important EWDS variables for test runs:
 - `EWDS_E2E_COMMUNITY_CLIENT_ID` (default `gsye2ecommunityclient`): the runner's community-client queries
 - `EWDS_COMMUNITY_CLIENT_ID`
 - `EWDS_EVENT_BATCH_SIZE`
-- `EWDS_EVENT_POLL_INTERVAL_MS` (default 1000)
+- `EWDS_POLL_INTERVALS`: not needed for e2e, since the test pair is polled every second
 - `EWDS_EVENT_HANDLE_ATTEMPTS` / `EWDS_EVENT_RETRY_DELAY_MS`
 - `EWDS_GATEWAY_PLATFORM` (set `linux/amd64` on Apple Silicon when using current EWDS images)
 

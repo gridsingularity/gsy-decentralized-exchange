@@ -37,7 +37,7 @@ request/reply topics:
   registering a schema alone does not enable an operation.
 
 Event envelopes wrap a non-empty list of the entities that other systems send
-to GSY on the events channels, one per topic:
+to GSY on their sub channels, one per topic:
 
 - `int.measurements.event.v1.json` (`int.measurement.schema.v1.json`)
 - `int.facility.event.v1.json` (`int.facility.schema.v1.json`)
@@ -53,7 +53,8 @@ to GSY on the events channels, one per topic:
   notifications for malformed submissions are outside DD-423; those errors
   remain in logs pending a separate message-format decision.
 
-The off-chain storage publishes these event envelopes on the events channels:
+The off-chain storage publishes these event envelopes on every pub channel that
+carries their topic:
 
 - `int.order.event.v1.json` (`int.order.schema.v1.json`), with `orderStatus.event` on `orderEvent`
 - `int.trade.event.v1.json` (`int.trade.schema.v1.json`)

@@ -13,10 +13,10 @@ Environment variables:
     STAGING_IP                    IP of the staging server (required)
     EWDS_GATEWAY_PORT             Client gateway API port (default: 3333)
     EWDS_GATEWAY_SCHEME           http or https (default: http)
-    EWDS_REQUEST_PUBLISH_FQCN     Channel the requests are published on
-                                  (default: gsy.intelligent.requests.pub)
-    EWDS_RESPONSE_SUBSCRIBE_FQCN  Channel the responses are read from
-                                  (default: gsy.intelligent.responses.sub)
+    EWDS_CHECK_REQUEST_FQCN       Channel the requests are published on (default: gsy.pub,
+                                  or gsy.test.pub with EWDS_TOPIC_SUFFIX)
+    EWDS_CHECK_RESPONSE_FQCN      Channel the responses are read from (default: gsy.sub,
+                                  or gsy.test.sub with EWDS_TOPIC_SUFFIX)
     EWDS_TOPIC_OWNER              (default: integration.apps.intelligent.auth.ewc)
     EWDS_TOPIC_VERSION            (default: 1.0.0)
     EWDS_TOPIC_SUFFIX             Appended to the request topics, e.g. "Test" for
@@ -237,10 +237,13 @@ def main():
     timeout = env_int("RESPONSE_TIMEOUT", 60)
     lookback = env_int("LOOKBACK_SECONDS", 3600)
     topic_suffix = os.environ.get("EWDS_TOPIC_SUFFIX", "")
+    # GSY's own channel pair, which the services query the off-chain storage on; the test
+    # topics are on the e2e pair.
+    pair = "gsy.test" if topic_suffix else "gsy"
     gateway = Gateway(
         base_url=f"{scheme}://{staging_ip}:{port}/api/v2",
-        request_fqcn=os.environ.get("EWDS_REQUEST_PUBLISH_FQCN") or "gsy.intelligent.requests.pub",
-        response_fqcn=os.environ.get("EWDS_RESPONSE_SUBSCRIBE_FQCN") or "gsy.intelligent.responses.sub",
+        request_fqcn=os.environ.get("EWDS_CHECK_REQUEST_FQCN") or f"{pair}.pub",
+        response_fqcn=os.environ.get("EWDS_CHECK_RESPONSE_FQCN") or f"{pair}.sub",
         topic_owner=os.environ.get("EWDS_TOPIC_OWNER") or "integration.apps.intelligent.auth.ewc",
         topic_version=os.environ.get("EWDS_TOPIC_VERSION") or "1.0.0",
         client_id=alphanumeric(os.environ.get("EWDS_CHECK_CLIENT_ID") or "gsystagingcheck"),
