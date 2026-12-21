@@ -57,7 +57,7 @@
       "description": "Unranked preferred sources. On bids, any listed source must equal the offer's energyType. On offers this field is metadata. IRI: int:energySourcePreference.",
       "type": "array",
       "uniqueItems": true,
-      "items": { "enum": ["GREEN", "PV", "HYDRO", "BIOMASS", "BATTERY"] },
+      "items": { "enum": ["GREEN", "PV", "HYDRO", "BIOMASS", "BATTERY", "GREY"] },
       "default": []
     },
     "energyType": {
@@ -73,6 +73,7 @@
         "HYDRO",
         "BIOMASS",
         "BATTERY",
+        "GREY",
         null
       ],
       "default": "NONE"

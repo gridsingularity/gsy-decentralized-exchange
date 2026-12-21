@@ -440,6 +440,7 @@ pub fn energy_type_to_ewds(energy_type: &EnergyType) -> &'static str {
         EnergyType::Hydro => "HYDRO",
         EnergyType::Biomass => "BIOMASS",
         EnergyType::Battery => "BATTERY",
+        EnergyType::Grey => "GREY",
         EnergyType::None => "NONE",
     }
 }
@@ -451,6 +452,7 @@ pub fn energy_type_from_ewds(value: &str) -> Result<EnergyType> {
         "HYDRO" => Ok(EnergyType::Hydro),
         "BIOMASS" => Ok(EnergyType::Biomass),
         "BATTERY" => Ok(EnergyType::Battery),
+        "GREY" => Ok(EnergyType::Grey),
         "NONE" => Ok(EnergyType::None),
         _ => Err(anyhow!("unsupported EWDS energy type '{}'", value)),
     }
@@ -481,6 +483,7 @@ fn trade_status_to_ewds(status: &TradeStatus) -> &'static str {
         TradeStatus::Executed => "executed",
         TradeStatus::Settled => "settled",
         TradeStatus::Penalized => "penalized",
+        TradeStatus::Adjusted => "adjusted",
     }
 }
 
@@ -490,6 +493,7 @@ fn trade_status_from_ewds(value: &str) -> Result<TradeStatus> {
         "executed" => Ok(TradeStatus::Executed),
         "settled" => Ok(TradeStatus::Settled),
         "penalized" => Ok(TradeStatus::Penalized),
+        "adjusted" => Ok(TradeStatus::Adjusted),
         _ => Err(anyhow!("unsupported EWDS trade status '{}'", value)),
     }
 }

@@ -10,17 +10,17 @@ const PREFERRED_PARTNER: &str = "0x00112233445566778899aabbccddeeff";
 fn converts_complete_order_metadata_to_and_from_contract_values() {
     let requirements = DbRequirements {
         trading_partner_ids: vec![PREFERRED_PARTNER.to_string()],
-        energy_sources: vec![EnergyType::Green, EnergyType::Hydro],
+        energy_sources: vec![EnergyType::Green, EnergyType::Hydro, EnergyType::Grey],
         preferred_energy_rate: Some(12.3456),
     };
     let attributes = DbAttributes {
-        energy_type: EnergyType::Pv,
+        energy_type: EnergyType::Grey,
     };
 
     let encoded = order_metadata_to_contract(Some(&requirements), Some(&attributes)).unwrap();
 
-    assert_eq!(encoded.energy_source_mask, 1 | 4);
-    assert_eq!(encoded.energy_type, 2);
+    assert_eq!(encoded.energy_source_mask, 1 | 4 | 32);
+    assert_eq!(encoded.energy_type, 6);
     assert_eq!(
         encoded.preferred_trading_partners,
         [hex_to_bytes16(PREFERRED_PARTNER).unwrap()]

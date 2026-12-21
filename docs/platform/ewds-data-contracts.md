@@ -196,12 +196,10 @@ offset; it is stored as a date to the millisecond and returned in UTC, e.g.
 
 ### Trade Mapping
 
-DD-453 changes the v1 `tradeStatus` values in place to `matched`, `executed`,
-`settled` and `penalized`; no new schema version was introduced. Consumers must
-use these values and the current lifecycle: listener-indexed block inclusion
-creates `matched`, verification produces `executed` or terminal `penalized`,
-and `settled` means the trade has been processed in the Settlement market.
-The transition to `settled` is not yet implemented.
+The listener indexes a match as `matched`; delivery verification results in
+`executed` or `penalized`. The v1 schema also accepts `adjusted` (all trade
+adjustments recorded) and `settled` (processed in the Settlement market).
+The DEX does not yet produce either of these later transitions.
 
 | Ontology property | Schema field | Current runtime source |
 |---|---|---|
@@ -246,7 +244,7 @@ For an `order.event`, the community client builds the
 | `timeSlot`, `creationTime` | `timeSlot`, `creationTime` as epoch seconds |
 | `energy`, `energyRate` | `quantity`, `priceLimit` × 10 000, rounded |
 | `isBid` | `orderType` is `bid` |
-| `energySourceMask` | `energySourcePreference`: GREEN=1, PV=2, HYDRO=4, BIOMASS=8, BATTERY=16; combine the listed bits |
+| `energySourceMask` | `energySourcePreference`: GREEN=1, PV=2, HYDRO=4, BIOMASS=8, BATTERY=16, GREY=32; combine the listed bits |
 | `preferredTradingPartners` | Each listed owner hashed locally, then sorted by pseudonym; the input list is not ranked |
 | `preferredEnergyRate` | One rate for the whole order, scaled by 10 000 |
 | `energyType` | the offer attributes (`energyType`) |

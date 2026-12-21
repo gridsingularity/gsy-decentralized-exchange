@@ -102,6 +102,8 @@ pub enum EnergyType {
     Biomass,
     #[serde(rename = "BATTERY")]
     Battery,
+    #[serde(rename = "GREY")]
+    Grey,
     #[serde(rename = "NONE")]
     None,
 }
@@ -114,6 +116,7 @@ pub fn energy_type_to_contract(energy_type: &EnergyType) -> u8 {
         EnergyType::Hydro => 3,
         EnergyType::Biomass => 4,
         EnergyType::Battery => 5,
+        EnergyType::Grey => 6,
     }
 }
 
@@ -125,6 +128,7 @@ pub fn energy_type_from_contract(value: u8) -> Option<EnergyType> {
         3 => Some(EnergyType::Hydro),
         4 => Some(EnergyType::Biomass),
         5 => Some(EnergyType::Battery),
+        6 => Some(EnergyType::Grey),
         _ => None,
     }
 }
@@ -189,7 +193,7 @@ pub fn order_metadata_from_contract(
     preferred_rate: u64,
     partners: Vec<String>,
 ) -> (Option<DbRequirements>, Option<DbAttributes>) {
-    let energy_sources = (1..=5)
+    let energy_sources = (1..=u8::BITS as u8)
         .filter(|id| source_mask & (1 << (id - 1)) != 0)
         .filter_map(energy_type_from_contract)
         .collect::<Vec<_>>();
