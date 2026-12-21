@@ -1,0 +1,15 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "$id": "int.recovery.sync.response.v1",
+  "type": "object",
+  "properties": {
+    "requestId": { "type": "string", "minLength": 1 },
+    "success": { "type": "boolean" },
+    "data": { "type": "array", "maxItems": 1, "items": { "$ref": "./int.recovery.sync.request.v1.json#/$defs/packet" } },
+    "error": { "type": ["object", "null"] }
+  },
+  "required": ["requestId", "success", "data"],
+  "if": { "properties": { "success": { "const": true } } },
+  "then": { "properties": { "data": { "minItems": 1 } } },
+  "else": { "required": ["error"], "properties": { "data": { "maxItems": 0 }, "error": { "type": "object", "required": ["code", "message"] } } }
+}

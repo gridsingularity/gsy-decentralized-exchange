@@ -5,6 +5,7 @@ use primitives::utils::bytes16_to_uuid_string;
 use serde::{Deserialize, Serialize};
 
 pub(crate) const COLLECTION: &str = "evm_pending_events";
+pub(crate) const LISTENER_STATE: &str = "evm_listener_state";
 
 /// Only missing identities/projections are deferrable. Database and invariant errors
 /// still fail the block, retaining the listener's existing retry behavior.
@@ -97,6 +98,14 @@ pub(crate) async fn ensure_ready<T: Send + Sync>(
     market_id: Option<&str>,
 ) -> Result<()> {
     let database = collection.client().database(&collection.namespace().db);
+    ensure!(
+        database
+            .collection::<mongodb::bson::Document>(LISTENER_STATE)
+            .find_one(doc! {"_id": "catching_up"})
+            .await?
+            .is_none(),
+        "Chain projection is unavailable: listener is disconnected or catching up"
+    );
     let filter = match market_id {
         Some(id) => doc! {"$or": [{"market_ids": id}, {"market_ids": {"$size": 0}}]},
         None => doc! {},

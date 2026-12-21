@@ -112,7 +112,7 @@ async fn run_cycle(
     let (start_time, end_time) = timeslot_window(timeslot, market_duration)?;
     let window = epoch_to_datetime(start_time)?..epoch_to_datetime(end_time)?;
     let (trades, measurements) = tokio::try_join!(
-        offchain_storage_client.fetch_trades(None, Some(window.start), Some(window.end)),
+        offchain_storage_client.fetch_indexed_trades(window.start, window.end),
         // Measurements use an inclusive end; trade queries use an exclusive end. Stored
         // times have millisecond precision.
         offchain_storage_client

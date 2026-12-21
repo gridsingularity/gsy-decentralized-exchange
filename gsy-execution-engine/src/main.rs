@@ -1,3 +1,4 @@
+use ::primitives::offchain_storage::{OffchainStorageClient, OffchainStorageTransport};
 use ::primitives::{log::setup_logging, utils::epoch_to_rfc3339};
 use anyhow::Context;
 use clap::Parser;
@@ -65,7 +66,11 @@ async fn main() -> anyhow::Result<()> {
             info!("Using off-chain storage URL: {}", offchain_url);
 
             let mut timeslot_scheduler = TimeslotScheduler::from_env()?;
-            let mut finalized_timeslot = None;
+            let storage = OffchainStorageClient::new(
+                OffchainStorageTransport::from_env(), &offchain_url,
+                "EWDS_EXECUTION_ENGINE_CLIENT_ID", "gsyexecutionengine",
+            );
+            let mut previous_overdue = None;
 
             loop {
                 let timeslot = timeslot_scheduler.calculate_timeslot();
@@ -87,13 +92,20 @@ async fn main() -> anyhow::Result<()> {
                 {
                     error!("Cycle failed for {}: {:?}", timeslot, e);
                 }
-                // Once a slot's grace period is over, close its remaining trades: a party
-                // still without a usable reading is penalized on its whole net position.
-                // Retried until complete, for as long as this is the latest expired slot.
-                if let Some(expired) = timeslot_scheduler
-                    .expired_timeslot()
-                    .filter(|expired| finalized_timeslot != Some(*expired))
-                {
+                // Keep one live cycle and at most one overdue slot per tick.
+                let overdue = if let Some(cutoff) = timeslot_scheduler.expired_timeslot() {
+                    match storage.pending_verification_slots().await {
+                        Ok(slots) => TimeslotScheduler::next_overdue_slot(&slots, cutoff, previous_overdue),
+                        Err(error) => {
+                            error!("Cannot discover pending verifications: {error:#}");
+                            None
+                        }
+                    }
+                } else {
+                    None
+                };
+                if let Some(expired) = overdue {
+                    previous_overdue = Some(expired);
                     info!(
                         "Finalizing timeslot {} ({}) after its grace period",
                         epoch_to_rfc3339(expired),
@@ -109,7 +121,7 @@ async fn main() -> anyhow::Result<()> {
                     )
                     .await
                     {
-                        Ok(true) => finalized_timeslot = Some(expired),
+                        Ok(true) => {},
                         Ok(false) => info!(
                             "Timeslot {} still has trades unknown to the contract; retrying",
                             expired

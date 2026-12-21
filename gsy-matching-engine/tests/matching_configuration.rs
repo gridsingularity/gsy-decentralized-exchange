@@ -75,6 +75,13 @@ fn startup_defaults_and_selects_pricing() {
 }
 
 #[test]
+fn exhausted_connection_attempts_exit_unsuccessfully() {
+    let (success, output) = startup_output(None);
+    assert!(!success, "{output}");
+    assert!(output.contains("Connecting to EVM node"), "{output}");
+}
+
+#[test]
 fn invalid_pricing_fails_before_connecting() {
     let (success, output) = startup_output(Some("unknown"));
     assert!(!success);

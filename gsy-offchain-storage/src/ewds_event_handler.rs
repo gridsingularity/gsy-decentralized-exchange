@@ -1,5 +1,5 @@
 use crate::db::measurements_service::insert_measurements;
-use crate::db::DatabaseWrapper;
+use crate::db::{notification_outbox, DatabaseWrapper};
 use crate::ewds_handler::EwdsHandlerConfig;
 use anyhow::{anyhow, Context, Result};
 use chrono::{DateTime, Utc};
@@ -17,7 +17,6 @@ use primitives::ewds::{invalid_event, is_invalid_event, parse_batch, EwdsClient,
 use serde::Serialize;
 use serde_json::Value;
 use std::future::Future;
-use tokio::task::JoinHandle;
 use tokio::time::{sleep, Duration};
 use tracing::{error, info, warn};
 use uuid::Uuid;
@@ -35,28 +34,39 @@ const DB_RETRY_DELAY_MS: u64 = 500;
 
 /// Publishes domain events of the off-chain storage on the EWDS events channel.
 ///
-/// Every event is sent in its own background task, so callers such as the EVM listener are not
-/// stalled by gateway retries. The returned handle only needs to be awaited when the caller has
-/// to know that sending has finished, e.g. in tests.
+/// The listener waits for MongoDB, not the gateway. One worker delivers saved snapshots.
 #[derive(Clone)]
 pub struct EwdsEventPublisher {
+    db: DatabaseWrapper,
+    source: Option<String>,
     client: EwdsClient,
+    delivery_timeout: Duration,
 }
 
 impl EwdsEventPublisher {
-    pub fn new(config: EwdsHandlerConfig) -> Self {
+    pub fn new(db: DatabaseWrapper, config: EwdsHandlerConfig) -> Self {
         Self {
+            db,
+            source: None,
             client: config.ewds_client(),
+            delivery_timeout: Duration::from_millis(config.response_send_timeout_ms),
         }
     }
 
-    pub fn publish_order_status_event(&self, orders: Vec<DbOrderSchema>) -> JoinHandle<()> {
+    pub(crate) fn for_source(&self, source: String) -> Self {
+        Self {
+            source: Some(source),
+            ..self.clone()
+        }
+    }
+
+    pub async fn enqueue_order_status_event(&self, orders: Vec<DbOrderSchema>) -> Result<()> {
         let occurred_at = orders
             .iter()
             .filter_map(|order| order.status_updated_at)
             .max()
             .unwrap_or_default();
-        self.spawn_event(
+        self.enqueue(
             EwdsEventType::OrderStatus,
             occurred_at,
             orders
@@ -64,15 +74,16 @@ impl EwdsEventPublisher {
                 .map(EwdsOrderDto::from)
                 .collect::<Vec<_>>(),
         )
+        .await
     }
 
-    pub fn publish_trade_event(&self, trades: Vec<DbTradeSchema>) -> JoinHandle<()> {
+    pub async fn enqueue_trade_event(&self, trades: Vec<DbTradeSchema>) -> Result<()> {
         let occurred_at = trades
             .iter()
             .map(|trade| trade.status_updated_at.unwrap_or(trade.creation_time))
             .max()
             .unwrap_or_default();
-        self.spawn_event(
+        self.enqueue(
             EwdsEventType::Trade,
             occurred_at,
             trades
@@ -80,40 +91,37 @@ impl EwdsEventPublisher {
                 .map(EwdsTradeDto::from)
                 .collect::<Vec<_>>(),
         )
+        .await
     }
 
     /// Re-read persisted statuses so replayed events cannot publish stale payloads.
-    pub async fn publish_stored_trades(
-        &self,
-        db: &DatabaseWrapper,
-        trade_ids: &[String],
-    ) -> Result<()> {
+    pub async fn enqueue_stored_trades(&self, trade_ids: &[String]) -> Result<()> {
         if trade_ids.is_empty() {
             return Ok(());
         }
         let mut trades = Vec::with_capacity(trade_ids.len());
         for trade_id in trade_ids {
-            let trade = db
+            let trade = self
+                .db
                 .trades()
                 .find_one(mongodb::bson::doc! {"trade_uuid": trade_id})
                 .await?
                 .with_context(|| format!("Missing trade {} for status notification", trade_id))?;
             trades.push(trade);
         }
-        self.publish_trade_event(trades);
-        Ok(())
+        self.enqueue_trade_event(trades).await
     }
 
-    pub fn publish_clearing_result_event(
+    pub async fn enqueue_clearing_result_event(
         &self,
         clearing_results: Vec<ClearingResultSchema>,
-    ) -> JoinHandle<()> {
+    ) -> Result<()> {
         let occurred_at = clearing_results
             .iter()
             .map(|clearing_result| clearing_result.clearing_time)
             .max()
             .unwrap_or_default();
-        self.spawn_event(
+        self.enqueue(
             EwdsEventType::ClearingResult,
             occurred_at,
             clearing_results
@@ -121,44 +129,30 @@ impl EwdsEventPublisher {
                 .map(EwdsClearingResultDto::from)
                 .collect::<Vec<_>>(),
         )
+        .await
     }
 
-    pub fn publish_market_event(
+    pub async fn enqueue_market_event(
         &self,
         markets: Vec<EwdsMarketDto>,
         occurred_at: DateTime<Utc>,
-    ) -> JoinHandle<()> {
-        self.spawn_event(EwdsEventType::Market, occurred_at, markets)
+    ) -> Result<()> {
+        self.enqueue(EwdsEventType::Market, occurred_at, markets)
+            .await
     }
 
-    fn spawn_event<T: Serialize + Send + Sync + 'static>(
+    async fn enqueue<T: Serialize>(
         &self,
         event_type: EwdsEventType,
-        occurred_at: DateTime<Utc>,
-        data: T,
-    ) -> JoinHandle<()> {
-        let event_id = Uuid::new_v4().to_string();
-        let publisher = self.clone();
-        tokio::spawn(async move {
-            if let Err(e) = publisher
-                .send_event(event_type, event_id.clone(), occurred_at, data)
-                .await
-            {
-                error!(
-                    "Failed to publish EWDS {} event {}: {:?}",
-                    event_type, event_id, e
-                );
-            }
-        })
-    }
-
-    async fn send_event<T: Serialize>(
-        &self,
-        event_type: EwdsEventType,
-        event_id: String,
         occurred_at: DateTime<Utc>,
         data: T,
     ) -> Result<()> {
+        let event_id = Uuid::new_v4().to_string();
+        let key = format!(
+            "{}:{}",
+            self.source.as_deref().unwrap_or(&event_id),
+            event_type
+        );
         let envelope = EwdsEventEnvelope {
             event_id: event_id.clone(),
             event_type,
@@ -166,7 +160,45 @@ impl EwdsEventPublisher {
             data,
         };
 
-        self.client.publish_event(&envelope).await
+        notification_outbox::enqueue(
+            &self.db,
+            &key,
+            &event_id,
+            event_type,
+            &serde_json::to_string(&envelope)?,
+        )
+        .await
+    }
+
+    pub async fn publish_next(&self) -> Result<bool> {
+        let Some(event) = notification_outbox::next(&self.db).await? else {
+            return Ok(false);
+        };
+        tokio::time::timeout(
+            self.delivery_timeout,
+            self.client
+                .publish_event_payload_to_all(event.event_type, &event.event_id, event.payload),
+        )
+        .await
+        .with_context(|| format!("Timed out delivering notification {}", event.key))?
+        .with_context(|| format!("Delivering notification {}", event.key))?;
+        notification_outbox::delivered(&self.db, &event.key).await?;
+        Ok(true)
+    }
+
+    pub async fn run(self) {
+        let mut retry_delay = Duration::from_secs(1);
+        loop {
+            match self.publish_next().await {
+                Ok(true) => retry_delay = Duration::from_secs(1),
+                Ok(false) => sleep(Duration::from_secs(1)).await,
+                Err(error) => {
+                    error!(?retry_delay, "Retaining EWDS notification for retry: {error:#}");
+                    sleep(retry_delay).await;
+                    retry_delay = (retry_delay * 2).min(Duration::from_secs(60));
+                }
+            }
+        }
     }
 }
 
@@ -178,11 +210,27 @@ pub async fn start_ewds_event_subscriber(db: DatabaseWrapper, config: EwdsHandle
 
     let client = config.ewds_client();
     let db = &db;
-    client
-        .run_event_subscriber(&SUBSCRIBED_EVENT_TYPES, |envelope| {
-            handle_event(db, envelope)
-        })
-        .await;
+    let locks: std::collections::HashMap<_, _> = SUBSCRIBED_EVENT_TYPES
+        .iter()
+        .map(|t| (t.as_str(), tokio::sync::Mutex::new(())))
+        .collect();
+    let recover = |topic: EwdsEventType, event: Option<EwdsEventEnvelope<Value>>| {
+        let lock = &locks[topic.as_str()];
+        async move {
+            let _guard = lock.lock().await;
+            crate::ewds_inbox::recover(db, topic, event.as_ref()).await;
+        }
+    };
+    let startup =
+        futures::future::join_all(SUBSCRIBED_EVENT_TYPES.into_iter().map(|t| recover(t, None)));
+    let subscriber = client.run_event_subscriber(&SUBSCRIBED_EVENT_TYPES, |event| {
+        let accepted = recover(event.event_type, Some(event));
+        async move {
+            accepted.await;
+            Ok(())
+        }
+    });
+    tokio::join!(startup, subscriber);
 }
 
 pub async fn handle_event(db: &DatabaseWrapper, envelope: EwdsEventEnvelope<Value>) -> Result<()> {

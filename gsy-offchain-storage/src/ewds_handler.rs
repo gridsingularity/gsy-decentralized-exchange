@@ -17,6 +17,7 @@ use primitives::ewds::{
     client_id_for_suffix, env_var, remember_id, EwdsClient, EwdsClientConfig, EwdsEventTopicConfig,
     EwdsEventType, EwdsOperation, EwdsTopicConfig,
 };
+use primitives::recovery::EncryptedPacket;
 use primitives::utils::{normalize_uuid, opt_rfc3339_to_datetime, validate_offchain_actor_id};
 use serde::{Deserialize, Serialize};
 use serde_json::Value;
@@ -145,6 +146,7 @@ impl EwdsHandlerConfig {
 }
 
 struct MarketTimeFilter {
+    chain_only: bool,
     market_id: Option<String>,
     start_time: Option<DateTime<Utc>>,
     end_time: Option<DateTime<Utc>>,
@@ -153,6 +155,8 @@ struct MarketTimeFilter {
 fn market_time_filter(payload: Value) -> Result<MarketTimeFilter, EwdsErrorPayload> {
     #[derive(Deserialize)]
     struct Payload {
+        #[serde(default, alias = "chainOnly")]
+        chain_only: bool,
         #[serde(alias = "marketId")]
         market_id: Option<String>,
         #[serde(alias = "startTime")]
@@ -163,6 +167,7 @@ fn market_time_filter(payload: Value) -> Result<MarketTimeFilter, EwdsErrorPaylo
 
     let query: Payload = serde_json::from_value(payload).map_err(invalid_request)?;
     Ok(MarketTimeFilter {
+        chain_only: query.chain_only,
         market_id: query
             .market_id
             .as_deref()
@@ -265,6 +270,8 @@ struct ClearingResultsPayload {
 
 #[derive(Deserialize)]
 struct MarketsQueryPayload {
+    #[serde(default, alias = "verificationPending")]
+    verification_pending: bool,
     #[serde(alias = "marketId")]
     #[serde(default)]
     market_id: Option<String>,
@@ -421,6 +428,9 @@ pub async fn handle_request(
 
     let response = match operation {
         EwdsOperation::OrdersQuery => encode_records(&request_id, orders_query(db, payload).await),
+        EwdsOperation::RecoverySync => {
+            encode_records(&request_id, recovery_sync(db, payload).await)
+        }
         EwdsOperation::TradesQuery => encode_records(&request_id, trades_query(db, payload).await),
         EwdsOperation::MeasurementsQuery => {
             encode_records(&request_id, measurements_query(db, payload).await)
@@ -448,10 +458,30 @@ async fn orders_query(db: &DatabaseWrapper, payload: Value) -> QueryResult<EwdsO
     let filter = market_time_filter(payload)?;
     let orders = db
         .orders()
-        .filter_orders(filter.market_id, filter.start_time, filter.end_time)
+        .query_orders(
+            filter.market_id,
+            filter.start_time,
+            filter.end_time,
+            filter.chain_only,
+        )
         .await
         .map_err(storage_unavailable)?;
     Ok(orders.into_iter().map(EwdsOrderDto::from).collect())
+}
+
+async fn recovery_sync(db: &DatabaseWrapper, payload: Value) -> QueryResult<EncryptedPacket> {
+    use crate::recovery::Failure;
+
+    let packet = serde_json::from_value(payload).map_err(invalid_request)?;
+    match crate::recovery::sync(db, packet).await {
+        Ok(reply) => Ok(vec![reply]),
+        Err(Failure::Storage(error)) => Err(storage_unavailable(error)),
+        Err(Failure::Invalid) => Err(invalid_request("Recovery request refused")),
+        Err(Failure::Unauthorized) => Err(EwdsErrorPayload {
+            code: "UNAUTHORIZED".into(),
+            message: "Recovery request refused".into(),
+        }),
+    }
 }
 
 async fn trades_query(db: &DatabaseWrapper, payload: Value) -> QueryResult<EwdsTradeDto> {
@@ -464,10 +494,11 @@ async fn trades_query(db: &DatabaseWrapper, payload: Value) -> QueryResult<EwdsT
 
     let trades = db
         .trades()
-        .filter_trades(
+        .query_trades(
             filter.market_id,
             range.as_ref().map(|range| range.start),
             range.map(|range| range.end),
+            filter.chain_only,
         )
         .await
         .map_err(storage_unavailable)?;
@@ -572,7 +603,13 @@ async fn markets_query(db: &DatabaseWrapper, payload: Value) -> QueryResult<Ewds
     let end_time = opt_rfc3339_to_datetime(query.end_time.as_deref()).map_err(invalid_request)?;
 
     db.markets()
-        .filter(market_id, community_id, start_time, end_time)
+        .query_markets(
+            market_id,
+            community_id,
+            start_time,
+            end_time,
+            query.verification_pending,
+        )
         .await
         .and_then(|rows| {
             rows.into_iter()

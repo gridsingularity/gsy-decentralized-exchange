@@ -85,6 +85,8 @@ pub async fn post_normalized_trades(trades: Json<Vec<EwdsTradeDto>>, db: DbRef) 
 
 #[derive(Deserialize, Debug)]
 pub struct GetTradesParams {
+    #[serde(default)]
+    chain_only: bool,
     market_id: Option<String>,
     start_time: Option<String>,
     end_time: Option<String>,
@@ -118,10 +120,11 @@ pub async fn get_trades(db: DbRef, query_params: Query<GetTradesParams>) -> impl
     match db
         .get_ref()
         .trades()
-        .filter_trades(
+        .query_trades(
             market_id,
             range.as_ref().map(|range| range.start),
             range.map(|range| range.end),
+            query_params.chain_only,
         )
         .await
     {

@@ -1,7 +1,7 @@
 //! Polls a whole EWDS subscribe channel and routes its messages to per-topic queues.
 //!
-//! The gateway returns the messages of every topic attached to a channel, and a poll
-//! acknowledges all of them for its `clientId`. So exactly one [`EwdsChannelPoller`] per
+//! The gateway returns messages across topics and acknowledges the preceding batch on
+//! the next poll with the same `clientId`. Exactly one [`EwdsChannelPoller`] per
 //! service and channel reads the channel, and hands every message to the receiver registered
 //! for its topic.
 
