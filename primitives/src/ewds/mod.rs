@@ -502,6 +502,7 @@ impl EwdsClientConfig {
     }
 }
 
+#[derive(Clone)]
 pub struct EwdsClient {
     client: reqwest::Client,
     config: EwdsClientConfig,
@@ -601,11 +602,26 @@ impl EwdsClient {
         &self,
         event: &EwdsEventEnvelope<T>,
     ) -> Result<()> {
-        self.publish_with_delivery(
-            &self.config.event_publish_fqcn,
-            self.config.event_topics.for_event_type(event.event_type),
+        self.publish_event_payload_to_all(
+            event.event_type,
             &event.event_id,
             serde_json::to_string(event)?,
+        )
+        .await
+    }
+
+    /// Retry a saved event without reserializing its payload or changing its ID.
+    pub async fn publish_event_payload_to_all(
+        &self,
+        event_type: EwdsEventType,
+        event_id: &str,
+        payload: String,
+    ) -> Result<()> {
+        self.publish_with_delivery(
+            &self.config.event_publish_fqcn,
+            self.config.event_topics.for_event_type(event_type),
+            event_id,
+            payload,
             true,
         )
         .await

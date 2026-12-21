@@ -7,18 +7,22 @@ to `TradeMatching`.
 
 ## Trigger Model
 
-The trigger depends on the matching algorithm.
+The matching algorithm of a market's record (see
+[Matching Algorithms](#matching-algorithms)) decides both how and when the
+market is matched.
 
 ### Pay-as-bid
 
-In Web3 mode, the engine polls block numbers every `2s` and matches the open
-orders on block buckets: every `4` blocks by default, or every
-`MATCHING_ENGINE_BLOCK_INTERVAL` blocks.
+The engine polls the block number every second and matches the open
+pay-as-bid markets on block buckets: every `4` blocks by default, or every
+`MATCHING_ENGINE_BLOCK_INTERVAL` blocks. A new bucket reads the open orders at
+once, so a market whose first orders arrived just before it is matched in
+that bucket.
 
 ### Pay-as-clear
 
-Each market is cleared a fixed number of times while it is open, at times
-derived from the opening and closing time of that market:
+Each pay-as-clear market is cleared a fixed number of times while it is open,
+at times derived from the opening and closing time of that market:
 
 - `PAY_AS_CLEAR_CLEARINGS_PER_MARKET` (default `1`): the open window is
   divided into this many equal parts and the market is cleared at the end of
@@ -43,31 +47,46 @@ No clearing takes place inside the lead time: with so many clearings that
 several would fall there, they are merged into the one at the lead time. A
 market that is open for no longer than the lead time is not cleared.
 
-The engine checks the wall clock every second and reads the open orders every
-`5s` to find the markets they belong to; the window of each market comes from
-off-chain storage. Consequently:
-
-- A market without open orders is not cleared and produces no clearing result.
-- The first orders of a market are noticed up to `5s` after they are stored, so
-  a clearing of a market that had no orders before can run up to `5s` late.
-- A clearing whose orders cannot be read is retried every second until the
-  market closes. A clearing whose `submitMatches` transaction fails is not
-  repeated.
-- Clearing times that pass while the engine is down are not made up for.
-- `MATCHING_ENGINE_BLOCK_INTERVAL` is not used.
-
 The schedule is enforced by the engine. The contracts do not limit how many
 times a market is cleared.
+
+### Market Discovery
+
+Both triggers run in one loop. The engine checks the block number and the
+wall clock every second, and reads the open orders every `5s` and at every new
+block bucket to find the markets they belong to. The record of each market,
+with its window and matching algorithm, comes from off-chain storage. The
+matches of all markets that are due at the same time go into one
+`submitMatches` transaction. Consequently:
+
+- A market without open orders is not matched and produces no clearing result.
+- The first orders of a pay-as-clear market are noticed up to `5s` after they
+  are stored, so a clearing of a market that had no orders before can run up
+  to `5s` late.
+- If a market lookup fails, the engine retries at the next discovery. A missed
+  pay-as-clear clearing is still due if the market is open when the lookup
+  succeeds; a pay-as-bid market is matched from the next bucket on.
+- A market stays tracked while it has open orders, also after it closed, so
+  its record is read only once. A closed market is never matched.
+- A matching run whose orders cannot be read is retried every second; a
+  pay-as-clear clearing until the market closes. A run whose `submitMatches`
+  transaction fails is not repeated.
+- Clearing times and block buckets that pass while the engine is down are not
+  made up for. If the block number cannot be read, the engine connects to the
+  node again and tracks the markets anew.
 
 ## Matching Pipeline
 
 1. Fetch open orders from off-chain storage API (`/orders`).
 2. Convert DB schema into canonical matching primitives.
-3. Partition orders by `(market_id, time_slot)`.
-4. Run the configured matching algorithm independently for each partition,
-   with preference phase first.
-5. Build the `submitMatches` payload and submit it with the matching engine signer.
-6. The off-chain-storage listener creates `Matched` trades from confirmed
+3. Keep the orders of the markets that are due for clearing.
+4. Partition orders by `(market_id, time_slot)`.
+5. Group the partitions by the matching algorithm of their market record.
+6. Run each group's algorithm independently for each partition, with
+   preference phase first.
+7. Build one `submitMatches` payload for all due markets and submit it with
+   the matching engine signer.
+8. The off-chain-storage listener creates `Matched` trades from confirmed
    `TradeMatched` events. The matching engine does not write trade records or
    publish trade-status notifications before confirmation.
 
@@ -85,7 +104,16 @@ on-chain match confirmation. This transition is not yet implemented.
 
 ## Matching Algorithms
 
-`MATCHING_ALGORITHM` selects the standard-market algorithm:
+The `matchingAlgorithm` of each market record selects the market's
+standard-market algorithm, so one engine instance matches markets of different
+algorithms side by side. The [market orchestrator](market-orchestrator.md)
+creates Spot markets with `pay_as_clear`, and Flex and Settlement markets with
+`pay_as_bid`. The engine reads the record from off-chain storage, which
+indexes it from `NewMarketCreated`. `TradeMatching` reads the same algorithm
+from `MarketController` and reverts a batch of a pay-as-clear market whose
+standard matches do not share one price (`NonUniformClearingPrice`).
+Markets with `amm` are not matched, because the engine does not implement it;
+their orders stay open.
 
 - `pay_as_bid` (default): each accepted standard match is priced at the bid rate.
 - `pay_as_clear`: the engine processes offers from lowest to highest price,
@@ -176,14 +204,17 @@ selected the best available counterpart. See
   - `TRADE_MATCHING_ADDRESS`
   - `ACTOR_ID_HASH_KEY` (shared actor pseudonym key, required at startup)
   - `MATCHING_ENGINE_PRIVATE_KEY`
-  - `MATCHING_ALGORITHM` (`pay_as_bid` by default; `pay_as_clear` supported)
-  - `PAY_AS_CLEAR_PRICING` (`max_offer` by default; `min_bid` and `midpoint` supported)
-  - `MATCHING_ENGINE_BLOCK_INTERVAL` (optional; `pay_as_bid` only, defaults
+  - `PAY_AS_CLEAR_PRICING` (`max_offer` by default; `min_bid` and `midpoint`
+    supported; used by every pay-as-clear market)
+  - `MATCHING_ENGINE_BLOCK_INTERVAL` (optional; pay-as-bid markets, defaults
     to `4`)
-  - `PAY_AS_CLEAR_CLEARINGS_PER_MARKET` (optional; `pay_as_clear` only,
+  - `PAY_AS_CLEAR_CLEARINGS_PER_MARKET` (optional; pay-as-clear markets,
     defaults to `1`, must be greater than `0`)
-  - `PAY_AS_CLEAR_FINAL_CLEARING_LEAD_SECONDS` (optional; `pay_as_clear`
-    only, defaults to `20`)
+  - `PAY_AS_CLEAR_FINAL_CLEARING_LEAD_SECONDS` (optional; pay-as-clear
+    markets, defaults to `20`, must be greater than `0` because the market is
+    closed at its closing time)
 
-An invalid value of a `PAY_AS_CLEAR_…` variable stops the engine at startup;
-an empty value takes the default.
+Any market can use pay-as-clear, so an invalid value of a `PAY_AS_CLEAR_…`
+variable stops the engine at startup; an empty value takes the default. An
+empty, invalid or zero `MATCHING_ENGINE_BLOCK_INTERVAL` takes the default.
+`MATCHING_ALGORITHM` is no longer read.

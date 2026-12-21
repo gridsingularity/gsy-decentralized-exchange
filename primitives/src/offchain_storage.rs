@@ -9,6 +9,7 @@ use crate::ewds::dto::{
     IdMappingDto, TimeseriesDto,
 };
 use crate::ewds::{format_response_body, EwdsClient, EwdsOperation};
+use crate::recovery::{EncryptedPacket, JournalEntry, JournalRequest, JournalUpdate, ServiceKey};
 use crate::utils::{
     bytes16_to_hex, hex_to_bytes16, rfc3339_to_datetime, validate_offchain_actor_id,
 };
@@ -304,20 +305,16 @@ impl OffchainStorageClient {
 
     pub async fn recovery_sync(
         &self,
-        credential: &crate::recovery::Credential,
+        service_key: &ServiceKey,
         scope: &str,
-        update: Option<crate::recovery::Update>,
-    ) -> Result<crate::recovery::Entry> {
-        use crate::recovery::{Command, Entry, Packet};
-        let request = credential.seal(
-            &Command {
-                issued_at: Utc::now().timestamp(),
-                scope: scope.into(),
-                update: update.clone(),
-            },
-            None,
-        )?;
-        let reply: Packet = match self.transport {
+        update: Option<JournalUpdate>,
+    ) -> Result<JournalEntry> {
+        let request = service_key.encrypt_request(&JournalRequest {
+            issued_at: Utc::now().timestamp(),
+            scope: scope.into(),
+            update: update.clone(),
+        })?;
+        let reply: EncryptedPacket = match self.transport {
             OffchainStorageTransport::Http => {
                 self.http_client
                     .post(self.endpoint_url("recovery"))
@@ -330,7 +327,7 @@ impl OffchainStorageClient {
                     .await?
             }
             OffchainStorageTransport::Ewds => {
-                let mut replies: Vec<Packet> = self
+                let mut replies: Vec<EncryptedPacket> = self
                     .ewds_client()
                     .query(EwdsOperation::RecoverySync, serde_json::to_value(&request)?)
                     .await?;
@@ -338,7 +335,7 @@ impl OffchainStorageClient {
                 replies.pop().unwrap()
             }
         };
-        let entry: Entry = credential.open(&reply, Some(&request.nonce))?;
+        let entry = service_key.decrypt_response(&request, &reply)?;
         if let Some(update) = update {
             anyhow::ensure!(
                 Some(entry.revision) == update.expected.checked_add(1)

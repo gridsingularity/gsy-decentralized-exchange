@@ -1,17 +1,16 @@
-//! When the matching engine runs.
+//! When the matching engine runs. The matching algorithm of a market decides
+//! when it is matched.
 //!
-//! A pay-as-bid engine matches the open orders every
-//! `MATCHING_ENGINE_BLOCK_INTERVAL` blocks.
+//! The pay-as-bid markets are matched every `MATCHING_ENGINE_BLOCK_INTERVAL`
+//! blocks.
 //!
-//! A pay-as-clear engine clears each market a fixed number of times, spread
-//! evenly over the time the market is open. The last clearing takes place a
-//! lead time before the closing time, so that its matches are recorded
-//! while the market still accepts them.
+//! Each pay-as-clear market is cleared a fixed number of times, spread evenly
+//! over the time the market is open. The last clearing takes place a lead time
+//! before the closing time, so that its matches are recorded while the market
+//! still accepts them.
 
-use crate::MatchingAlgorithm;
 use std::env;
-use std::fmt;
-use std::str::FromStr;
+use std::num::NonZeroU64;
 use std::time::{SystemTime, UNIX_EPOCH};
 
 pub const MATCHING_ENGINE_BLOCK_INTERVAL: &str = "MATCHING_ENGINE_BLOCK_INTERVAL";
@@ -19,26 +18,18 @@ pub const PAY_AS_CLEAR_CLEARINGS_PER_MARKET: &str = "PAY_AS_CLEAR_CLEARINGS_PER_
 pub const PAY_AS_CLEAR_FINAL_CLEARING_LEAD_SECONDS: &str =
     "PAY_AS_CLEAR_FINAL_CLEARING_LEAD_SECONDS";
 
-const DEFAULT_PAY_AS_BID_BLOCK_INTERVAL: u64 = 4;
-const DEFAULT_PAY_AS_CLEAR_BLOCK_INTERVAL: u64 = 64;
+const DEFAULT_MATCHING_BLOCK_INTERVAL: u64 = 4;
 const DEFAULT_CLEARINGS_PER_MARKET: u64 = 1;
 const DEFAULT_FINAL_CLEARING_LEAD_SECONDS: u64 = 20;
 
-/// The number of blocks between two pay-as-bid matching runs.
+/// The number of blocks between two matching runs of the pay-as-bid markets.
+/// An unset, invalid or zero value takes the default of 4.
 pub fn matching_block_interval() -> u64 {
-    let matching_algorithm = env::var("MATCHING_ALGORITHM")
-        .ok()
-        .and_then(|value| value.parse::<MatchingAlgorithm>().ok())
-        .unwrap_or_default();
-
     env::var(MATCHING_ENGINE_BLOCK_INTERVAL)
         .ok()
         .and_then(|value| value.parse::<u64>().ok())
         .filter(|value| *value > 0)
-        .unwrap_or(match matching_algorithm {
-            MatchingAlgorithm::PayAsClear => DEFAULT_PAY_AS_CLEAR_BLOCK_INTERVAL,
-            _ => DEFAULT_PAY_AS_BID_BLOCK_INTERVAL,
-        })
+        .unwrap_or(DEFAULT_MATCHING_BLOCK_INTERVAL)
 }
 
 /// When the pay-as-clear markets are cleared.
@@ -63,21 +54,16 @@ impl ClearingSchedule {
     /// Reads the schedule from the environment. An unset or empty variable
     /// takes its default.
     pub fn from_env() -> Result<Self, String> {
-        let clearings_per_market = read_env::<u64>(PAY_AS_CLEAR_CLEARINGS_PER_MARKET)?
-            .unwrap_or(DEFAULT_CLEARINGS_PER_MARKET);
-        if clearings_per_market == 0 {
-            return Err(format!(
-                "Invalid {}: must be greater than 0",
-                PAY_AS_CLEAR_CLEARINGS_PER_MARKET
-            ));
-        }
-        let final_clearing_lead_seconds =
-            read_env::<u64>(PAY_AS_CLEAR_FINAL_CLEARING_LEAD_SECONDS)?
-                .unwrap_or(DEFAULT_FINAL_CLEARING_LEAD_SECONDS);
-
         Ok(Self {
-            clearings_per_market,
-            final_clearing_lead_seconds,
+            clearings_per_market: read_positive(
+                PAY_AS_CLEAR_CLEARINGS_PER_MARKET,
+                DEFAULT_CLEARINGS_PER_MARKET,
+            )?,
+            // The market is already closed at closing_time itself.
+            final_clearing_lead_seconds: read_positive(
+                PAY_AS_CLEAR_FINAL_CLEARING_LEAD_SECONDS,
+                DEFAULT_FINAL_CLEARING_LEAD_SECONDS,
+            )?,
         })
     }
 
@@ -128,19 +114,15 @@ pub fn current_unix_time() -> u64 {
         .as_secs()
 }
 
-fn read_env<T>(name: &str) -> Result<Option<T>, String>
-where
-    T: FromStr,
-    T::Err: fmt::Display,
-{
+fn read_positive(name: &str, default: u64) -> Result<u64, String> {
     match env::var(name) {
-        Ok(value) if value.trim().is_empty() => Ok(None),
+        Ok(value) if value.trim().is_empty() => Ok(default),
         Ok(value) => value
             .trim()
-            .parse::<T>()
-            .map(Some)
+            .parse::<NonZeroU64>()
+            .map(NonZeroU64::get)
             .map_err(|error| format!("Invalid {}: {}", name, error)),
-        Err(env::VarError::NotPresent) => Ok(None),
+        Err(env::VarError::NotPresent) => Ok(default),
         Err(error) => Err(format!("Invalid {}: {}", name, error)),
     }
 }
