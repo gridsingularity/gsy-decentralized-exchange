@@ -57,9 +57,9 @@ Order payload includes:
 - scaled `energyRate`
 
 The EVM order tuple also supports optional requirements for bids and offers
-(`energySourcePreference`, `preferredTradingPartner`, `preferredEnergyRate`)
-and offer attributes (`energyType`). Missing optional values are encoded with
-zero-value sentinels.
+(`energySourceMask`, `preferredTradingPartners`, `preferredEnergyRate`)
+and one offer attribute (`energyType`). No preferences are encoded as an empty
+partner array and a zero source mask.
 
 ## Order Events
 
@@ -71,7 +71,7 @@ the channel are dropped. For every event it:
 1. parses and checks all orders (UUIDv4 `orderId` and `marketId`,
    `orderStatus` `submitted`, `quantity` above 0, `priceLimit` 0 or more);
 2. skips orders already placed on-chain (latest block), resolves each remaining
-   `createdBy` owner to its facility and checks any preferred partner is also a
+   `createdBy` owner to its facility and checks every preferred partner is a
    registered owner with a facility, then validates the submitting facility/market pairs through
    HTTP `/facilities/validate` or EWDS `facilities.validate`;
 3. derives actor hashes locally only for eligible orders. `createdBy` is the original owner
@@ -100,7 +100,7 @@ can't be reached, is retried with a growing delay
 (`EWDS_EVENT_HANDLE_ATTEMPTS`, `EWDS_EVENT_RETRY_DELAY_MS`), and later events
 wait for it.
 
-`createdBy` and an explicitly supplied `preferredTradingPartner` must be nonempty
+`createdBy` and every entry in `preferredTradingPartner` must be nonempty
 and unpadded. Actor spelling is preserved exactly before eligibility and hashing;
 UUID-shaped and hex-shaped strings are also case-sensitive.
 An absent partner is allowed. A malformed identity invalidates the whole batch

@@ -1,12 +1,13 @@
 use chrono::DateTime;
 use crate::steps::trade_steps::{
-    align_to_matching_window, market_id_as_hex, mine_until_matching_block, query_orders_for_market,
-    wait_for_order_in_offchain_storage, OrderRegistryContract,
+    align_to_matching_window, assert_indexed_requirements, market_id_as_hex, mine_until_matching_block,
+    query_orders_for_market, wait_for_order_in_offchain_storage, OrderRegistryContract,
 };
 use crate::world::MyWorld;
 use cucumber::{given, then, when};
 use gsy_community_client::time_utils::{get_current_timestamp_in_secs, get_last_and_next_timeslot};
 use primitives::db_api_schema::grid_topology::{EnergyCommunitySchema, FacilitySchema, SiteSchema};
+use primitives::db_api_schema::orders::{DbOrderSchema, EnergyType};
 use primitives::db_api_schema::profiles::MeasurementSchema;
 use primitives::db_api_schema::trades::TradeStatus;
 use primitives::ewds::dto::{
@@ -245,7 +246,7 @@ async fn verify_rejection_notification(world: &mut MyWorld) {
     let mut cross_community = order_dto(world, "alice", true, 1.0, 20.0);
     cross_community.created_by = foreign_owner;
     let mut unknown_partner = order_dto(world, "alice", true, 1.0, 20.0);
-    unknown_partner.preferred_trading_partner = Some("unregistered-partner-owner".into());
+    unknown_partner.preferred_trading_partners = vec!["unregistered-partner-owner".into()];
     let orders = [unknown_market, unknown_facility, cross_community, unknown_partner];
     EwdsClient::from_env("EWDS_E2E_CLIENT_ID", "gsye2e", 60_000)
         .publish_event(&event(EwdsEventType::Order, orders.clone()))
@@ -382,23 +383,28 @@ fn order_dto(
         time_slot: epoch_to_rfc3339(world.target_delivery_time),
         quantity,
         price_limit,
-        energy_source_preference: None,
+        energy_source_preferences: vec![],
         energy_type: None,
         created_by: user_name.to_string(),
         creation_time: epoch_to_rfc3339(get_current_timestamp_in_secs()),
         updated_at: None,
         reject_reason: None,
-        preferred_trading_partner: None,
+        preferred_trading_partners: vec![],
         preferred_energy_rate: None,
     }
 }
 
 /// Publishes one `order.event` with a bid and an offer, which the community client
 /// places on-chain. Waits until both are indexed, then mines to the next matching block.
-#[when(expr = "a bid by {string} and an offer by {string} are published on EWDS")]
-async fn publish_order_event(world: &mut MyWorld, buyer_name: String, seller_name: String) {
+#[when(expr = "a bid by {string} preferring {string} and {string} for hydro or PV and a PV offer by {string} are published on EWDS")]
+async fn publish_order_event(
+    world: &mut MyWorld, buyer_name: String, first: String, second: String, seller_name: String,
+) {
     let mut bid = order_dto(world, &buyer_name, true, 2.0, 20.0);
     let mut offer = order_dto(world, &seller_name, false, 2.0, 5.0);
+    bid.preferred_trading_partners = vec![first, second];
+    bid.energy_source_preferences = vec![EnergyType::Hydro, EnergyType::Pv];
+    offer.energy_type = Some("PV".into());
     for order in [&mut bid, &mut offer] {
         order.order_id.make_ascii_uppercase();
         order.market_id.make_ascii_uppercase();
@@ -426,10 +432,9 @@ async fn publish_order_event(world: &mut MyWorld, buyer_name: String, seller_nam
             stored.created_by,
             order.created_by
         );
-        assert_eq!(
-            stored.requirements.as_ref().and_then(|value| value.trading_partner_id.clone()),
-            order.preferred_trading_partner.clone()
-        );
+        let expected = DbOrderSchema::try_from(order.clone()).unwrap();
+        assert_indexed_requirements(stored.requirements, expected.requirements);
+        assert_eq!(stored.attributes, expected.attributes);
     }
 
     mine_until_matching_block(

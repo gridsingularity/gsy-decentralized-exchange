@@ -15,7 +15,7 @@ use mongodb::bson::{self, doc};
 use primitives::db_api_schema::{
     market::{MarketChainRecord, MarketSchema},
     orders::{
-        order_metadata_from_contract, ContractOrderMetadata, DbOrderSchema, OrderEnum, OrderStatus,
+        order_metadata_from_contract, DbOrderSchema, OrderEnum, OrderStatus,
     },
     trades::{ClearingResultSchema, ClearingStatus, DbTradeSchema, TradeParameters, TradeStatus},
 };
@@ -302,6 +302,7 @@ impl GsyEventHandler for OffchainStorageEvmHandler {
         &self,
         event: OrderPlacedFilter,
         block_timestamp: u64,
+        position: (u64, u64),
     ) -> Result<()> {
         let block_timestamp = epoch_to_datetime(block_timestamp)?;
         info!(
@@ -321,18 +322,13 @@ impl GsyEventHandler for OffchainStorageEvmHandler {
         } else {
             OrderEnum::Offer
         };
-        let (mut requirements, attributes) = order_metadata_from_contract(ContractOrderMetadata {
-            energy_source_preference: event.energy_source_preference,
-            energy_type: event.energy_type,
-            preferred_trading_partner: event.preferred_trading_partner,
-            preferred_energy_rate: event.preferred_energy_rate,
-        });
-        if let Some(partner) = requirements
-            .as_mut()
-            .and_then(|value| value.trading_partner_id.as_mut())
-        {
-            *partner = self.resolve_actor(event.preferred_trading_partner).await?;
+        let mut partners = Vec::with_capacity(event.preferred_trading_partners.len());
+        for hash in event.preferred_trading_partners {
+            partners.push(self.resolve_actor(hash).await?);
         }
+        let (requirements, attributes) = order_metadata_from_contract(
+            event.energy_source_mask, event.energy_type, event.preferred_energy_rate, partners,
+        );
 
         let schema = DbOrderSchema {
             order_id: order_id_str.clone(),
@@ -351,7 +347,7 @@ impl GsyEventHandler for OffchainStorageEvmHandler {
 
         self.db
             .orders()
-            .record_placement(&schema)
+            .record_placement(&schema, position)
             .await
             .with_context(|| format!("Failed to insert order {} into DB", order_id_str))?;
 
@@ -433,13 +429,13 @@ impl GsyEventHandler for OffchainStorageEvmHandler {
             .await
             .with_context(|| format!("Failed to index trade {} into DB", trade_hash))?;
 
-        for (order_id, partial) in [
-            (&trade.bid_hash, trade.residual_bid_id.is_some()),
-            (&trade.offer_hash, trade.residual_offer_id.is_some()),
+        for (order_id, residual) in [
+            (&trade.bid_hash, trade.residual_bid_id.as_deref()),
+            (&trade.offer_hash, trade.residual_offer_id.as_deref()),
         ] {
             self.db
                 .orders()
-                .mark_filled(order_id, partial, block_timestamp)
+                .mark_filled(order_id, residual.is_some(), block_timestamp)
                 .await
                 .with_context(|| {
                     format!(
@@ -447,6 +443,9 @@ impl GsyEventHandler for OffchainStorageEvmHandler {
                         order_id, trade_hash
                     )
                 })?;
+            if let Some(residual) = residual {
+                self.db.orders().inherit_placement(order_id, residual).await?;
+            }
         }
 
         info!("Trade persisted and orders updated.");

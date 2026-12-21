@@ -36,7 +36,7 @@ impl GsyEventHandler for MockHandler {
     ) -> Result<()> {
         Ok(())
     }
-    async fn handle_order_placed(&self, event: OrderPlacedFilter, _: u64) -> Result<()> {
+    async fn handle_order_placed(&self, event: OrderPlacedFilter, _: u64, _: (u64, u64)) -> Result<()> {
         let mut store = self.received_hashes.lock().unwrap();
         store.push(event.order_id);
         Ok(())
@@ -67,7 +67,7 @@ mod mock_contract {
     abigen!(
         MockEmitter,
         r#"[
-            event OrderPlaced(bytes16 indexed orderId, bytes16 indexed createdBy, bytes16 indexed marketId, uint64 timeSlot, uint64 creationTime, uint64 energy, uint64 energyRate, uint8 energySourcePreference, uint8 energyType, bool isBid, bytes16 preferredTradingPartner, uint64 preferredEnergyRate)
+            event OrderPlaced(bytes16 indexed orderId, bytes16 indexed createdBy, bytes16 indexed marketId, uint64 timeSlot, uint64 creationTime, uint64 energy, uint64 energyRate, uint8 energySourceMask, uint8 energyType, bool isBid, bytes16[] preferredTradingPartners, uint64 preferredEnergyRate)
             function emitOrderPlaced(bytes16 orderId, bytes16 createdBy) external
             function emitMarketClearings(bytes16 firstMarketId, bytes16 secondMarketId) external
         ]"#
@@ -107,9 +107,9 @@ async fn start_listener_on_mock_chain() -> Result<TestChain> {
         // SPDX-License-Identifier: MIT
         pragma solidity ^0.8.0;
         contract MockEmitter {
-            event OrderPlaced(bytes16 indexed orderId, bytes16 indexed createdBy, bytes16 indexed marketId, uint64 timeSlot, uint64 creationTime, uint64 energy, uint64 energyRate, uint8 energySourcePreference, uint8 energyType, bool isBid, bytes16 preferredTradingPartner, uint64 preferredEnergyRate);
+            event OrderPlaced(bytes16 indexed orderId, bytes16 indexed createdBy, bytes16 indexed marketId, uint64 timeSlot, uint64 creationTime, uint64 energy, uint64 energyRate, uint8 energySourceMask, uint8 energyType, bool isBid, bytes16[] preferredTradingPartners, uint64 preferredEnergyRate);
             function emitOrderPlaced(bytes16 orderId, bytes16 createdBy) external {
-                emit OrderPlaced(orderId, createdBy, bytes16(0), 100, 100, 1000, 50, 1, 0, true, bytes16(0), 0);
+                emit OrderPlaced(orderId, createdBy, bytes16(0), 100, 100, 1000, 50, 1, 0, true, new bytes16[](0), 0);
             }
             event MarketClearing(bytes16 indexed marketId, uint8 clearingStatus, uint256 clearingPrice, uint256 totalSupply, uint256 totalDemand, uint256 tradedQuantity, uint32 numTrades);
             function emitMarketClearings(bytes16 firstMarketId, bytes16 secondMarketId) external {

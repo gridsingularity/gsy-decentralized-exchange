@@ -2,8 +2,8 @@ use primitives::db_api_schema::orders::{EnergyType, OrderEnum, OrderStatus};
 
 #[derive(Debug, Clone, PartialEq)]
 pub struct Requirements {
-    pub trading_partner_id: Option<String>,
-    pub energy_type: Option<EnergyType>,
+    pub trading_partner_ids: Vec<String>,
+    pub energy_sources: Vec<EnergyType>,
     pub preferred_energy_rate: Option<u64>,
 }
 
@@ -19,7 +19,8 @@ pub struct Order {
     pub status: OrderStatus,
     pub market_id: String,
     pub time_slot: u64,
-    pub creation_time: u64,
+    /// Rank in storage's chain-ordered book, before splitting bids from offers.
+    pub book_position: usize,
     pub energy: u64,
     pub energy_rate: u64,
     pub created_by: String,
@@ -109,7 +110,7 @@ mod tests {
             status: OrderStatus::Submitted,
             market_id: market_id.to_string(),
             time_slot,
-            creation_time: 1,
+            book_position: 1,
             energy: 1,
             energy_rate: 1,
             created_by: "actor".to_string(),

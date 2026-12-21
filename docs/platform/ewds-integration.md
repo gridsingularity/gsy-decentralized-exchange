@@ -382,7 +382,7 @@ From there the usual flow takes over: the off-chain storage indexes
 `trade.event` messages.
 
 `data` is a list of orders in the `EwdsOrderDto` form that `orders.query`
-returns (`int.order.event.v1.json`):
+returns (`int.order.event.v2.json`):
 
 ```json
 {
@@ -400,8 +400,8 @@ returns (`int.order.event.v1.json`):
       "priceLimit": 0.3,
       "createdBy": "owner-1",
       "creationTime": "2026-09-30T09:40:12Z",
-      "energySourcePreference": "GREEN",
-      "preferredTradingPartner": "owner-2",
+      "energySourcePreference": ["PV", "HYDRO"],
+      "preferredTradingPartner": ["owner-2", "owner-3"],
       "preferredEnergyRate": 0.25
     }
   ]
@@ -416,7 +416,7 @@ returns (`int.order.event.v1.json`):
 | `orderStatus` | Must be `submitted`. |
 | `quantity` | Greater than 0, in kWh. |
 | `priceLimit` | 0 or more, in EUR/kWh. |
-| `preferredTradingPartner` | A registered off-chain owner with a facility, hashed locally for the contract. Partner market eligibility is not checked. Stored in requirements for both bids and offers. |
+| `preferredTradingPartner` | Unranked list of registered off-chain owners with facilities, hashed locally for the contract. Partner market eligibility is not checked. Stored in requirements for both bids and offers. |
 | `updatedAt`, `rejectReason` | Ignored. |
 
 Handling rules:
@@ -510,7 +510,7 @@ FOS must use its own consumer client ID, distinct from the community client.
 Both read the events channel, and consumers of one channel must not share a
 `clientId` (see [Polling](#polling)). Before enabling
 publication, update the configured order topic's schema to the expanded
-`int.order.event.v1.json`, which accepts both event types.
+`int.order.event.v2.json`, which accepts both event types.
 
 ### Query Payload Fields
 

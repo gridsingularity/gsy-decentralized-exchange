@@ -208,7 +208,7 @@ No historical records or verdicts are fabricated/backfilled automatically.
 
 `OrderRegistry.OrderParams` is the single Solidity order definition used by
 `placeOrder`, `getOrder`, and both orders in `TradeMatching.Match`. It includes
-`isBid`, `preferredTradingPartner` and `preferredEnergyRate` alongside the
+`isBid`, `energySourceMask`, `preferredTradingPartners` and `preferredEnergyRate` alongside the
 identity, energy, and timing fields. There is no separate
 `TradeMatching.OrderData` definition.
 
@@ -254,8 +254,9 @@ Deployment script assigns:
 - Submitted order data matches the canonical `OrderRegistry` data.
 - `Standard`: normal price limits hold (`bid >= clearing price >= offer`),
   even when an order contains partner preferences.
-- `Preferred`: at least one partner is specified; every specified partner
-  equals the opposite order's `createdBy`. Effective price limits hold
+- `Preferred`: each nonempty list of owners must include the counterparty's
+  `createdBy`. If the bid names sources, the offer's single source must be in
+  the bid's mask. At least one of these criteria must be present. Effective price limits hold
   (`effective offer <= clearing price <= effective bid`). An effective rate is
   `preferredEnergyRate` when non-zero, otherwise `energyRate`. Normal price
   limits do not apply to this match type.

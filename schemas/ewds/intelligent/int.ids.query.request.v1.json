@@ -11,8 +11,8 @@
       "type": "object",
       "additionalProperties": false,
       "properties": {
-        "offchainId": { "$ref": "./int.order.schema.v1.json#/properties/createdBy" },
-        "offchain_id": { "$ref": "./int.order.schema.v1.json#/properties/createdBy" }
+        "offchainId": { "$ref": "./int.order.schema.v2.json#/properties/createdBy" },
+        "offchain_id": { "$ref": "./int.order.schema.v2.json#/properties/createdBy" }
       },
       "oneOf": [{ "required": ["offchainId"] }, { "required": ["offchain_id"] }]
     }

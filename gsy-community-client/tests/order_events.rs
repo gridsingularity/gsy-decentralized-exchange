@@ -28,7 +28,7 @@ use wiremock::{Mock, MockServer, Request, ResponseTemplate};
 abigen!(
     MockOrderRegistry,
     r#"[
-        struct OrderParams { bytes16 orderId; bytes16 createdBy; bytes16 marketId; uint64 timeSlot; uint64 creationTime; uint64 energy; uint64 energyRate; uint8 energySourcePreference; uint8 energyType; bool isBid; bytes16 preferredTradingPartner; uint64 preferredEnergyRate; }
+        struct OrderParams { bytes16 orderId; bytes16 createdBy; bytes16 marketId; uint64 timeSlot; uint64 creationTime; uint64 energy; uint64 energyRate; uint8 energySourceMask; uint8 energyType; bool isBid; bytes16[] preferredTradingPartners; uint64 preferredEnergyRate; }
         function placedCount() external view returns (uint256)
         function placedOrder(uint256 index) external view returns (OrderParams)
         function setClosedMarket(bytes16 marketId) external
@@ -53,10 +53,10 @@ const MOCK_ORDER_REGISTRY: &str = r#"
             uint64 creationTime;
             uint64 energy;
             uint64 energyRate;
-            uint8 energySourcePreference;
+            uint8 energySourceMask;
             uint8 energyType;
             bool isBid;
-            bytes16 preferredTradingPartner;
+            bytes16[] preferredTradingPartners;
             uint64 preferredEnergyRate;
         }
 
@@ -304,8 +304,8 @@ fn bid() -> Value {
         "priceLimit": 0.3,
         "createdBy": "owner-1",
         "creationTime": "2026-09-30T09:40:12Z",
-        "energySourcePreference": "GREEN",
-        "preferredTradingPartner": "owner-2",
+        "energySourcePreference": ["GREEN"],
+        "preferredTradingPartner": ["owner-2"],
         "preferredEnergyRate": 0.25,
     })
 }
@@ -322,7 +322,7 @@ fn offer() -> Value {
         "createdBy": "owner-2",
         "creationTime": "2026-09-30T09:40:12Z",
         "energyType": "PV",
-        "preferredTradingPartner": "owner-1",
+        "preferredTradingPartner": ["owner-1"],
         "preferredEnergyRate": 0.15,
     })
 }
@@ -354,10 +354,10 @@ async fn placed_orders(chain: &TestChain) -> Vec<OrderParams> {
             creation_time: order.4,
             energy: order.5,
             energy_rate: order.6,
-            energy_source_preference: order.7,
+            energy_source_mask: order.7,
             energy_type: order.8,
             is_bid: order.9,
-            preferred_trading_partner: order.10,
+            preferred_trading_partners: order.10,
             preferred_energy_rate: order.11,
         });
     }
@@ -409,10 +409,10 @@ async fn places_a_bid_and_an_offer_with_their_contract_params() {
                 creation_time: CREATION_TIME,
                 energy: 15_000,
                 energy_rate: 3_000,
-                energy_source_preference: 1, // GREEN
+                energy_source_mask: 1, // GREEN
                 energy_type: 0,
                 is_bid: true,
-                preferred_trading_partner: bytes16(&derive_onchain_id("owner-2")),
+                preferred_trading_partners: vec![bytes16(&derive_onchain_id("owner-2"))],
                 preferred_energy_rate: 2_500,
             },
             OrderParams {
@@ -423,10 +423,10 @@ async fn places_a_bid_and_an_offer_with_their_contract_params() {
                 creation_time: CREATION_TIME,
                 energy: 20_000,
                 energy_rate: 2_000,
-                energy_source_preference: 0,
+                energy_source_mask: 0,
                 energy_type: 2, // PV
                 is_bid: false,
-                preferred_trading_partner: bytes16(&derive_onchain_id("owner-1")),
+                preferred_trading_partners: vec![bytes16(&derive_onchain_id("owner-1"))],
                 preferred_energy_rate: 1_500,
             },
         ]
@@ -454,7 +454,7 @@ async fn uuid_shaped_parties_preserve_case_and_rejections_echo_original_ids() {
     let mut rejected = bid();
     rejected["orderId"] = json!(BID_ID.to_uppercase());
     rejected["createdBy"] = json!(buyer.to_uppercase());
-    rejected["preferredTradingPartner"] = json!(seller.to_uppercase());
+    rejected["preferredTradingPartner"] = json!([seller.to_uppercase()]);
     rejected["marketId"] = json!(uuid::Uuid::from_bytes(bytes16(CLOSED_MARKET))
         .to_string()
         .to_uppercase());
@@ -464,7 +464,7 @@ async fn uuid_shaped_parties_preserve_case_and_rejections_echo_original_ids() {
         .to_string()
         .to_uppercase());
     accepted["createdBy"] = json!(seller.to_uppercase());
-    accepted["preferredTradingPartner"] = json!(buyer.to_uppercase());
+    accepted["preferredTradingPartner"] = json!([buyer.to_uppercase()]);
     handler(&chain, &server)
         .await
         .handle(event(
@@ -482,8 +482,8 @@ async fn uuid_shaped_parties_preserve_case_and_rejections_echo_original_ids() {
         bytes16(&primitives::utils::derive_onchain_id(seller))
     );
     assert_eq!(
-        orders[0].preferred_trading_partner,
-        bytes16(&primitives::utils::derive_onchain_id(buyer))
+        orders[0].preferred_trading_partners,
+        [bytes16(&primitives::utils::derive_onchain_id(buyer))]
     );
     let rejections = rejection_events(&server).await;
     assert_eq!(rejections.len(), 1);
@@ -553,7 +553,7 @@ async fn unknown_partner_is_rejected_and_can_be_resubmitted_after_registration()
     // Even a hash-shaped string is an off-chain owner ID, not an already resolved partner.
     let partner = "0xabcdefabcdefabcdefabcdefabcdefab";
     let mut submission = bid();
-    submission["preferredTradingPartner"] = json!(partner);
+    submission["preferredTradingPartner"] = json!(["owner-2", partner]);
     handler
         .handle(event("unknown-partner", vec![submission.clone(), offer()]))
         .await
@@ -584,11 +584,9 @@ async fn unknown_partner_is_rejected_and_can_be_resubmitted_after_registration()
     let orders = placed_orders(&chain).await;
     assert_eq!(orders.len(), 2);
     assert_eq!(orders[1].order_id, bytes16(BID_ID));
-    assert_eq!(
-        orders[1].preferred_trading_partner,
-        bytes16(&derive_onchain_id(partner))
-    );
-    assert_ne!(orders[1].preferred_trading_partner, bytes16(partner));
+    let mut expected = [bytes16(&derive_onchain_id(partner)), bytes16(&derive_onchain_id("owner-2"))];
+    expected.sort_unstable();
+    assert_eq!(orders[1].preferred_trading_partners, expected);
     assert_eq!(rejection_events(&server).await.len(), 1);
     // Only the submitting facilities are market-validated, not the partner's facility.
     let requests = server.received_requests().await.unwrap();
@@ -612,7 +610,7 @@ async fn an_unknown_partner_on_a_duplicate_does_not_reject_the_placed_order() {
         let chain = deploy_mock_order_registry().await;
         let server = mock_id_service().await;
         let mut duplicate = bid();
-        duplicate["preferredTradingPartner"] = json!("unregistered-owner");
+        duplicate["preferredTradingPartner"] = json!(["unregistered-owner"]);
         let orders = if rejected_first {
             vec![duplicate, bid()]
         } else {
@@ -654,7 +652,7 @@ async fn rejects_ineligible_orders_before_id_resolution_and_places_eligible_orde
             .up_to_n_times(1)
             .mount_as_scoped(&id_service).await;
         let mut eligible = offer();
-        eligible["preferredTradingPartner"] = Value::Null;
+        eligible["preferredTradingPartner"] = json!([]);
         handler
             .handle(event(reason, vec![bid(), eligible]))
             .await
@@ -1029,10 +1027,10 @@ async fn validates_over_ewds_and_derives_ids_locally_before_placing_orders() {
     let previous_gateway = std::env::var("EWDS_GATEWAY_URL").ok();
     std::env::set_var("EWDS_GATEWAY_URL", gateway.uri());
     let mut eligible = offer();
-    eligible["preferredTradingPartner"] = Value::Null;
+    eligible["preferredTradingPartner"] = json!([]);
     let mut unknown_partner = bid();
     unknown_partner["orderId"] = json!(uuid::Uuid::new_v4().to_string());
-    unknown_partner["preferredTradingPartner"] = json!("unregistered-owner");
+    unknown_partner["preferredTradingPartner"] = json!(["unregistered-owner"]);
     let result = handler_with_transport(&chain, &gateway, OffchainStorageTransport::Ewds)
         .await
         .handle(event(
@@ -1166,16 +1164,19 @@ async fn rejects_the_whole_event_when_one_order_is_invalid() {
         ("createdBy", json!(" \t"), "createdBy", true),
         (
             "preferredTradingPartner",
-            json!(""),
+            json!([""]),
             "preferredTradingPartner",
             true,
         ),
         (
             "preferredTradingPartner",
-            json!("owner-1 "),
+            json!(["owner-1 "]),
             "preferredTradingPartner",
             true,
         ),
+        ("preferredTradingPartner", json!(["owner-1", "owner-1"]), "Duplicate preferredTradingPartner", true),
+        ("energySourcePreference", json!(["PV", "PV"]), "Duplicate energySourcePreference", true),
+        ("energySourcePreference", json!(["NONE"]), "NONE", true),
         ("marketId", json!("market-1"), "marketId", true),
         (
             "marketId",
@@ -1394,7 +1395,7 @@ async fn order_registry_client_reports_why_the_contract_rejected_an_order() {
     let params = order_params(&order).unwrap();
 
     assert!(!order_registry.is_placed(params.0).await.unwrap());
-    order_registry.place_order(params).await.unwrap();
+    order_registry.place_order(params.clone()).await.unwrap();
     wait_for_placed_orders(&chain, 1).await;
     assert!(order_registry.is_placed(params.0).await.unwrap());
     match order_registry.place_order(params).await {
@@ -1590,7 +1591,7 @@ mod validate_order {
     fn preserves_owner_and_partner_spelling() {
         let mut submission = bid();
         submission["createdBy"] = json!("ABCDEFAB-1234-1234-1234-ABCDEFABCDEF");
-        submission["preferredTradingPartner"] = json!("ABCDEFAB-1234-1234-1234-ABCDEFABCDE0");
+        submission["preferredTradingPartner"] = json!(["ABCDEFAB-1234-1234-1234-ABCDEFABCDE0"]);
         let order = validate_order(
             DbOrderSchema::try_from(
                 serde_json::from_value::<EwdsOrderDto>(submission.clone()).unwrap(),
@@ -1600,8 +1601,8 @@ mod validate_order {
         .unwrap();
         assert_eq!(order.created_by, "ABCDEFAB-1234-1234-1234-ABCDEFABCDEF");
         assert_eq!(
-            order.requirements.unwrap().trading_partner_id.as_deref(),
-            Some("ABCDEFAB-1234-1234-1234-ABCDEFABCDE0")
+            order.requirements.unwrap().trading_partner_ids,
+            ["ABCDEFAB-1234-1234-1234-ABCDEFABCDE0"]
         );
         assert_eq!(
             submission["createdBy"],
@@ -1743,7 +1744,7 @@ mod order_params {
         assert_eq!((params.5, params.6), (3_001, 700));
         assert_eq!((params.7, params.8), (0, 5));
         assert!(!params.9);
-        assert_eq!((params.10, params.11), ([0; 16], 0));
+        assert_eq!((params.10, params.11), (vec![], 0));
     }
 
     #[test]
@@ -1767,8 +1768,8 @@ mod order_params {
                 DbOrderSchema {
                     order_type: OrderEnum::Bid,
                     requirements: Some(DbRequirements {
-                        trading_partner_id: Some("owner-2".to_string()),
-                        energy_type: None,
+                        trading_partner_ids: vec!["owner-2".to_string()],
+                        energy_sources: vec![],
                         preferred_energy_rate: None,
                     }),
                     attributes: None,

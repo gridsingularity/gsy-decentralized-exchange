@@ -4,6 +4,7 @@ mod pay_as_clear;
 pub use pay_as_clear::PayAsClearPricing;
 
 use crate::models::{BidOfferMatch, MatchType, MatchingData, Order};
+use primitives::db_api_schema::orders::OrderEnum;
 use primitives::MatchingAlgorithm;
 use uuid::Uuid;
 
@@ -60,29 +61,36 @@ impl MatchingData {
         mut offers: Vec<Order>,
     ) -> (Vec<BidOfferMatch>, Vec<Order>, Vec<Order>) {
         let mut matches = Vec::new();
-        for bid in &mut bids {
-            for offer in &mut offers {
-                let Some(preferred_rate) = preferred_trading_partner_matching_rate(bid, offer) else {
-                    continue;
-                };
-
-                let selected_energy = bid.energy.min(offer.energy);
-
-                if selected_energy == 0 {
-                    continue;
-                }
-
-                matches.push(fill_order_pair(
-                    bid,
-                    offer,
-                    selected_energy,
-                    preferred_rate,
-                    MatchType::Preferred,
-                ));
-
-                if bid.energy == 0 {
+        let mut arrivals: Vec<_> = bids.iter_mut().chain(&mut offers).collect();
+        arrivals.sort_by_key(|order| order.book_position);
+        let (mut resting_bids, mut resting_offers) = (Vec::<&mut Order>::new(), Vec::new());
+        for arriving in arrivals {
+            let is_bid = arriving.order_type == OrderEnum::Bid;
+            let (own, opposite) = if is_bid {
+                (&mut resting_bids, &mut resting_offers)
+            } else {
+                (&mut resting_offers, &mut resting_bids)
+            };
+            // Only already-placed counterparties compete for this arrival.
+            for resting in opposite.iter_mut() {
+                if arriving.energy == 0 {
                     break;
                 }
+                if resting.energy == 0 {
+                    continue;
+                }
+                let (bid, offer) = if is_bid {
+                    (&mut *arriving, &mut **resting)
+                } else {
+                    (&mut **resting, &mut *arriving)
+                };
+                if let Some(rate) = preferred_matching_rate(bid, offer) {
+                    let energy = bid.energy.min(offer.energy);
+                    matches.push(fill_order_pair(bid, offer, energy, rate, MatchType::Preferred));
+                }
+            }
+            if arriving.energy > 0 {
+                own.push(arriving);
             }
         }
 
@@ -186,19 +194,27 @@ fn fill_order_pair(
     matched
 }
 
-fn preferred_trading_partner_matching_rate(bid: &Order, offer: &Order) -> Option<u64> {
-    let bid_partner = bid
+fn preferred_matching_rate(bid: &Order, offer: &Order) -> Option<u64> {
+    let bid_partners = bid
         .requirements
         .as_ref()
-        .and_then(|requirements| requirements.trading_partner_id.as_deref());
-    let offer_partner = offer
+        .map_or(&[][..], |r| &r.trading_partner_ids);
+    let offer_partners = offer
         .requirements
         .as_ref()
-        .and_then(|requirements| requirements.trading_partner_id.as_deref());
-
-    if (bid_partner.is_none() && offer_partner.is_none())
-        || bid_partner.is_some_and(|partner| partner != offer.created_by)
-        || offer_partner.is_some_and(|partner| partner != bid.created_by)
+        .map_or(&[][..], |r| &r.trading_partner_ids);
+    let sources = bid
+        .requirements
+        .as_ref()
+        .map_or(&[][..], |r| &r.energy_sources);
+    if (bid_partners.is_empty() && offer_partners.is_empty() && sources.is_empty())
+        || (!bid_partners.is_empty() && !bid_partners.contains(&offer.created_by))
+        || (!offer_partners.is_empty() && !offer_partners.contains(&bid.created_by))
+        || (!sources.is_empty()
+            && !offer
+                .attributes
+                .as_ref()
+                .is_some_and(|a| sources.contains(&a.energy_type)))
         || bid.created_by == offer.created_by
     {
         return None;

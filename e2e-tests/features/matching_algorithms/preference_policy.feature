@@ -1,5 +1,20 @@
 Feature: Preference matching policy
 
+  Scenario Outline: FIFO wins over a cheaper offer and preference list order (<algorithm>)
+    Given the GSY DEX services are running
+    And the matching engine uses "<algorithm>"
+    And the DEX service accounts are authorized
+    When the Market Orchestrator opens the Spot market for the current delivery slot
+    And forecasts of 10 energy are submitted
+    And Bob offers biomass then hydro, Charlie offers cheaper PV, and Alice bids for PV or hydro from Charlie or Bob
+    Then the pair is matched as "preferred" at 15 for pay-as-bid or max_offer 15, min_bid 15, midpoint 15 for pay-as-clear
+    And Charlie's cheaper offer remains untouched in this phase
+
+    Examples:
+      | algorithm    |
+      | pay_as_bid   |
+      | pay_as_clear |
+
   Scenario Outline: Preference policy - <case> (<algorithm>)
     Given the GSY DEX services are running
     And the matching engine uses "<algorithm>"

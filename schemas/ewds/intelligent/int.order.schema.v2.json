@@ -1,6 +1,6 @@
 {
   "$schema": "https://json-schema.org/draft/2020-12/schema",
-  "$id": "https://intelligent-project.eu/ontology/v1.0.0/market/Order",
+  "$id": "int.order.schema.v2",
   "title": "int:Order",
   "description": "A single buy (bid) or sell (offer) order submission to a market slot. Subclass of cim:MarketFactors. Mirrors the Rust EwdsOrderDto (camelCase wire form; RFC 3339 timestamps).",
   "type": "object",
@@ -54,21 +54,11 @@
       "type": "number"
     },
     "energySourcePreference": {
-      "description": "Preferred energy source type. IRI: int:energySourcePreference.",
-      "type": [
-        "string",
-        "null"
-      ],
-      "enum": [
-        "NONE",
-        "GREEN",
-        "PV",
-        "HYDRO",
-        "BIOMASS",
-        "BATTERY",
-        null
-      ],
-      "default": "NONE"
+      "description": "Unranked preferred sources. On bids, any listed source must equal the offer's energyType. On offers this field is metadata. IRI: int:energySourcePreference.",
+      "type": "array",
+      "uniqueItems": true,
+      "items": { "enum": ["GREEN", "PV", "HYDRO", "BIOMASS", "BATTERY"] },
+      "default": []
     },
     "energyType": {
       "description": "Energy type classification for this order. IRI: int:energyType.",
@@ -115,13 +105,11 @@
       "default": null
     },
     "preferredTradingPartner": {
-      "description": "Off-chain owner identity of the preferred counterparty of a bid or offer. For submission, the owner must have a registered facility; partner market eligibility is not checked. Unpadded strings are preserved exactly and stay case-sensitive, including UUID-shaped strings. Hex-shaped strings are off-chain identities, not resolved hashes. Rejections echo the input. IRI: int:preferredTradingPartner. Nullable.",
-      "type": [
-        "string",
-        "null"
-      ],
-      "default": null,
-      "pattern": "^\\S(?:[\\s\\S]*\\S)?(?![\\s\\S])"
+      "description": "Unranked, case-sensitive off-chain owner IDs. Each owner must have a registered facility. Partner market eligibility is not checked. IRI: int:preferredTradingPartner.",
+      "type": "array",
+      "uniqueItems": true,
+      "items": { "type": "string", "pattern": "^\\S(?:[\\s\\S]*\\S)?(?![\\s\\S])" },
+      "default": []
     },
     "preferredEnergyRate": {
       "description": "Preferred bilateral energy rate in EUR/kWh. IRI: int:preferredEnergyRate. Nullable.",

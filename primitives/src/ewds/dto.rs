@@ -170,13 +170,15 @@ pub struct EwdsOrderDto {
     pub time_slot: String,
     pub quantity: f64,
     pub price_limit: f64,
-    pub energy_source_preference: Option<String>,
+    #[serde(default, rename = "energySourcePreference")]
+    pub energy_source_preferences: Vec<EnergyType>,
     pub energy_type: Option<String>,
     pub created_by: String,
     pub creation_time: String,
     pub updated_at: Option<String>,
     pub reject_reason: Option<String>,
-    pub preferred_trading_partner: Option<String>,
+    #[serde(default, rename = "preferredTradingPartner")]
+    pub preferred_trading_partners: Vec<String>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub preferred_energy_rate: Option<f64>,
 }
@@ -325,10 +327,7 @@ impl TryFrom<EwdsFacilityDto> for FacilitySchema {
 
 impl From<DbOrderSchema> for EwdsOrderDto {
     fn from(order: DbOrderSchema) -> Self {
-        let preferred_trading_partner = order
-            .requirements
-            .as_ref()
-            .and_then(|requirements| requirements.trading_partner_id.clone());
+        let requirements = order.requirements.unwrap_or_default();
 
         Self {
             order_id: order.order_id,
@@ -338,11 +337,7 @@ impl From<DbOrderSchema> for EwdsOrderDto {
             time_slot: order.time_slot.to_rfc3339(),
             quantity: order.energy_kWh,
             price_limit: order.energy_rate,
-            energy_source_preference: order
-                .requirements
-                .as_ref()
-                .and_then(|r| r.energy_type.as_ref())
-                .map(|et| energy_type_to_ewds(et).to_string()),
+            energy_source_preferences: requirements.energy_sources,
             energy_type: order
                 .attributes
                 .as_ref()
@@ -351,11 +346,8 @@ impl From<DbOrderSchema> for EwdsOrderDto {
             creation_time: order.creation_time.to_rfc3339(),
             updated_at: order.status_updated_at.map(|time| time.to_rfc3339()),
             reject_reason: None,
-            preferred_trading_partner,
-            preferred_energy_rate: order
-                .requirements
-                .as_ref()
-                .and_then(|r| r.preferred_energy_rate),
+            preferred_trading_partners: requirements.trading_partner_ids,
+            preferred_energy_rate: requirements.preferred_energy_rate,
         }
     }
 }
@@ -365,17 +357,12 @@ impl TryFrom<EwdsOrderDto> for DbOrderSchema {
 
     fn try_from(order: EwdsOrderDto) -> Result<Self> {
         let order_type = order_type_from_ewds(order.order_type.as_str())?;
-        let requirements = if order.energy_source_preference.is_some()
-            || order.preferred_energy_rate.is_some()
-            || order.preferred_trading_partner.is_some()
+        let requirements = if !order.energy_source_preferences.is_empty()
+            || order.preferred_energy_rate.is_some() || !order.preferred_trading_partners.is_empty()
         {
             Some(DbRequirements {
-                trading_partner_id: order.preferred_trading_partner,
-                energy_type: match order.energy_source_preference {
-                    Some(ref pref) => Some(energy_type_from_ewds(pref)?),
-                    None => None,
-                },
-                // Left empty when not sent: each order falls back to its own normal rate.
+                trading_partner_ids: order.preferred_trading_partners,
+                energy_sources: order.energy_source_preferences,
                 preferred_energy_rate: order.preferred_energy_rate,
             })
         } else {

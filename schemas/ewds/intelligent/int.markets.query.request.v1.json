@@ -11,7 +11,7 @@
       "type": "object",
       "additionalProperties": false,
       "properties": {
-        "marketId": { "$ref": "./int.order.schema.v1.json#/properties/marketId" },
+        "marketId": { "$ref": "./int.order.schema.v2.json#/properties/marketId" },
         "verificationPending": { "type": "boolean" },
         "communityId": { "$ref": "./int.community.schema.v1.json#/properties/communityId" },
         "startTime": { "type": "string", "format": "date-time", "description": "Inclusive opening-time range start." },

@@ -715,8 +715,8 @@ async fn prepare_market_orders(body: Vec<EwdsOrderDto>) -> Result<PreparedOrders
         }
         // Publish a book only after every active order has converted successfully.
         let mut converted = Vec::with_capacity(orders.len());
-        for db_order in orders {
-            match convert_db_order_to_canonical(&db_order) {
+        for (position, db_order) in orders.into_iter().enumerate() {
+            match convert_db_order_to_canonical(&db_order, position) {
                 Ok(order) => converted.push((order, db_order)),
                 Err(error) => {
                     error!(order_id = %db_order.order_id, %market_id, %time_slot, %error, "Excluding book with invalid canonical order");
@@ -816,13 +816,10 @@ fn convert_requirements(
 ) -> Result<Option<Requirements>> {
     requirements
         .map(|requirements| -> Result<Requirements> {
+            requirements.validate()?;
             Ok(Requirements {
-                trading_partner_id: requirements
-                    .trading_partner_id
-                    .as_deref()
-                    .map(validate_offchain_actor_id)
-                    .transpose()?,
-                energy_type: requirements.energy_type.clone(),
+                trading_partner_ids: requirements.trading_partner_ids.clone(),
+                energy_sources: requirements.energy_sources.clone(),
                 preferred_energy_rate: requirements
                     .preferred_energy_rate
                     .map(|rate| (rate * NODE_FLOAT_SCALING_FACTOR).round() as u64),
@@ -843,38 +840,27 @@ fn convert_attributes(
         .transpose()
 }
 
-fn convert_db_order_to_canonical(order: &DbOrderSchema) -> Result<Order> {
+fn convert_db_order_to_canonical(order: &DbOrderSchema, book_position: usize) -> Result<Order> {
     let order_id = normalize_entity_id("order_id", &order.order_id)?;
     let market_id = normalize_entity_id("market_id", &order.market_id)?;
     let created_by = validate_offchain_actor_id(&order.created_by)?;
     let time_slot = datetime_to_epoch(&order.time_slot)?;
-    let creation_time = datetime_to_epoch(&order.creation_time)?;
-    Ok(match order.order_type {
-        OrderEnum::Bid => Order {
-            created_by,
-            order_id,
-            order_type: OrderEnum::Bid,
-            status: order.status.clone(),
-            market_id,
-            time_slot,
-            creation_time,
-            energy: (order.energy_kWh * NODE_FLOAT_SCALING_FACTOR).round() as u64,
-            energy_rate: (order.energy_rate * NODE_FLOAT_SCALING_FACTOR).round() as u64,
-            requirements: convert_requirements(order.requirements.as_ref())?,
-            attributes: None,
-        },
-        OrderEnum::Offer => Order {
-            order_id,
-            order_type: order.order_type.clone(),
-            status: order.status.clone(),
-            created_by,
-            market_id,
-            time_slot,
-            creation_time,
-            energy: (order.energy_kWh * NODE_FLOAT_SCALING_FACTOR).round() as u64,
-            energy_rate: (order.energy_rate * NODE_FLOAT_SCALING_FACTOR).round() as u64,
-            requirements: convert_requirements(order.requirements.as_ref())?,
-            attributes: convert_attributes(order.attributes.as_ref())?,
+    datetime_to_epoch(&order.creation_time)?;
+    Ok(Order {
+        order_id,
+        order_type: order.order_type.clone(),
+        status: order.status.clone(),
+        created_by,
+        market_id,
+        time_slot,
+        book_position,
+        energy: (order.energy_kWh * NODE_FLOAT_SCALING_FACTOR).round() as u64,
+        energy_rate: (order.energy_rate * NODE_FLOAT_SCALING_FACTOR).round() as u64,
+        requirements: convert_requirements(order.requirements.as_ref())?,
+        attributes: if order.order_type == OrderEnum::Offer {
+            convert_attributes(order.attributes.as_ref())?
+        } else {
+            None
         },
     })
 }
@@ -891,10 +877,7 @@ fn to_evm_order_data(order: &DbOrderSchema, expected_type: OrderEnum) -> Result<
 
     // Actor IDs remain off-chain throughout matching; derive pseudonyms only here.
     let mut requirements = order.requirements.clone();
-    if let Some(partner) = requirements
-        .as_mut()
-        .and_then(|r| r.trading_partner_id.as_mut())
-    {
+    for partner in requirements.iter_mut().flat_map(|r| &mut r.trading_partner_ids) {
         *partner = derive_onchain_id(&validate_offchain_actor_id(partner)?);
     }
     let metadata = order_metadata_to_contract(requirements.as_ref(), order.attributes.as_ref())?;
@@ -907,10 +890,10 @@ fn to_evm_order_data(order: &DbOrderSchema, expected_type: OrderEnum) -> Result<
         creation_time: datetime_to_epoch(&order.creation_time)?,
         energy: (order.energy_kWh * NODE_FLOAT_SCALING_FACTOR).round() as u64,
         energy_rate: (order.energy_rate * NODE_FLOAT_SCALING_FACTOR).round() as u64,
-        energy_source_preference: metadata.energy_source_preference,
+        energy_source_mask: metadata.energy_source_mask,
         energy_type: metadata.energy_type,
         is_bid: order.order_type == OrderEnum::Bid,
-        preferred_trading_partner: metadata.preferred_trading_partner,
+        preferred_trading_partners: metadata.preferred_trading_partners,
         preferred_energy_rate: metadata.preferred_energy_rate,
     })
 }

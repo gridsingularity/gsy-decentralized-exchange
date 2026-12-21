@@ -1,4 +1,4 @@
-use crate::db::DatabaseWrapper;
+use crate::db::{pending_events::UnresolvedEvent, DatabaseWrapper};
 use anyhow::Result;
 use chrono::{DateTime, Utc};
 use futures::TryStreamExt;
@@ -41,6 +41,15 @@ pub async fn init_orders(db: &DatabaseWrapper) -> Result<()> {
             .create_index(IndexModel::builder().keys(doc! {key: 1}).build())
             .await?;
     }
+    controller
+        .create_index(
+            IndexModel::builder()
+                .keys(doc! {"placement.block": 1, "placement.log": 1})
+                .options(IndexOptions::builder()
+                    .partial_filter_expression(doc! {"indexed_placement": true}).build())
+                .build(),
+        )
+        .await?;
     controller
         .create_index(
             IndexModel::builder()
@@ -95,9 +104,12 @@ impl OrderService {
     }
 
     /// The first chain placement supersedes an import. Replays must not rewind lifecycle state.
-    pub async fn record_placement(&self, order: &DbOrderSchema) -> Result<()> {
+    pub async fn record_placement(&self, order: &DbOrderSchema, position: (u64, u64)) -> Result<()> {
         let mut placement = bson::to_document(order)?;
         placement.insert("indexed_placement", true);
+        placement.insert("placement", doc! {
+            "block": i64::try_from(position.0)?, "log": i64::try_from(position.1)?
+        });
         self.0
             .update_one(
                 doc! {"order_id": &order.order_id},
@@ -108,6 +120,26 @@ impl OrderService {
             )
             .upsert(true)
             .await?;
+        Ok(())
+    }
+
+    /// TradeMatched links an already-placed residual to the order it partially filled.
+    pub async fn inherit_placement(&self, parent: &str, residual: &str) -> Result<()> {
+        let rows = self.0.clone_with_type::<bson::Document>();
+        let parent = rows
+            .find_one(doc! {"order_id": parent, "indexed_placement": true})
+            .projection(doc! {"placement": 1})
+            .await?
+            .ok_or_else(|| UnresolvedEvent(format!("Missing indexed parent {parent}")))?;
+        let result = rows
+            .update_one(
+                doc! {"order_id": residual, "indexed_placement": true},
+                doc! {"$set": {"placement": parent.get_document("placement")?}},
+            )
+            .await?;
+        if result.matched_count == 0 {
+            return Err(UnresolvedEvent(format!("Missing indexed residual {residual}")).into());
+        }
         Ok(())
     }
 
@@ -165,7 +197,13 @@ impl OrderService {
             (None, None) => {}
         }
 
-        Ok(self.0.find(filter_params).await?.try_collect().await?)
+        let query = self.0.find(filter_params);
+        let query = if chain_only {
+            query.sort(doc! {"placement.block": 1, "placement.log": 1})
+        } else {
+            query
+        };
+        Ok(query.await?.try_collect().await?)
     }
 
     #[tracing::instrument(
