@@ -126,7 +126,6 @@ services:
       OFFCHAIN_STORAGE_URL: "http://gsy-offchain-storage:8080"
       TRADE_MATCHING_ADDRESS: ${TRADE_MATCHING_ADDRESS:-0xa513E6E4b8f2a923D98304ec87F64353C4D5C853}
       MATCHING_ENGINE_PRIVATE_KEY: 0xac0974bec39a17e36ba4a6b4d238ff944bacb478cbed5efcae784d7bf4f2ff80
-      MATCHING_ALGORITHM: ${MATCHING_ALGORITHM:-pay_as_bid}
       PAY_AS_CLEAR_PRICING: ${PAY_AS_CLEAR_PRICING:-max_offer}
       MATCHING_ENGINE_BLOCK_INTERVAL: ${MATCHING_ENGINE_BLOCK_INTERVAL:-}
       # 120 clearings in the 60-minute spot market window: one every 30 s.
@@ -158,7 +157,6 @@ services:
       EWDS_COMMUNITY_CLIENT_ID: ${EWDS_COMMUNITY_CLIENT_ID:-gsycommunityclient}
       RECOVERY_SERVICE_ID: community-client
       RECOVERY_SERVICE_KEY: "ebebebebebebebebebebebebebebebebebebebebebebebebebebebebebebebeb"
-      MATCHING_ALGORITHM: ${MATCHING_ALGORITHM:-pay_as_bid}
 
   gsy-market-orchestrator:
     container_name: gsy-market-orchestrator
@@ -178,7 +176,6 @@ services:
       SPOT_MARKET_CLOSE_OFFSET_MIN: "30"
       TICK_INTERVAL_SECONDS: "5"
       LOOK_AHEAD_HOURS: "1"
-      MATCHING_ALGORITHM: ${MATCHING_ALGORITHM:-pay_as_bid}
       OFFCHAIN_STORAGE_TRANSPORT: ${OFFCHAIN_STORAGE_TRANSPORT:-http}
       OFFCHAIN_STORAGE_URL: http://gsy-offchain-storage:8080
       EWDS_MARKET_ORCHESTRATOR_CLIENT_ID: ${EWDS_MARKET_ORCHESTRATOR_CLIENT_ID:-gsymarketorchestrator}
@@ -254,14 +251,16 @@ services:
       BOB_PRIVATE_KEY: 0xac0974bec39a17e36ba4a6b4d238ff944bacb478cbed5efcae784d7bf4f2ff80
       CHARLIE_PRIVATE_KEY: 0xac0974bec39a17e36ba4a6b4d238ff944bacb478cbed5efcae784d7bf4f2ff80
       ACTOR_REGISTRAR_PRIVATE_KEY: 0xac0974bec39a17e36ba4a6b4d238ff944bacb478cbed5efcae784d7bf4f2ff80
-      MATCHING_ALGORITHM: ${MATCHING_ALGORITHM:-pay_as_bid}
       PAY_AS_CLEAR_PRICING: ${PAY_AS_CLEAR_PRICING:-max_offer}
       MATCHING_ENGINE_BLOCK_INTERVAL: ${MATCHING_ENGINE_BLOCK_INTERVAL:-}
       # Same values as the matching engine and the market orchestrator, so
-      # that the runner knows when the pay-as-clear markets are cleared.
+      # that the runner knows when the markets are matched and can create
+      # the pay-as-bid Spot markets of its scenarios.
       PAY_AS_CLEAR_CLEARINGS_PER_MARKET: ${PAY_AS_CLEAR_CLEARINGS_PER_MARKET:-120}
       SPOT_MARKET_OPEN_OFFSET_MIN: "-30"
       SPOT_MARKET_CLOSE_OFFSET_MIN: "30"
+      # The only key with ORCHESTRATOR_ROLE on MarketController.
+      ORCHESTRATOR_SIGNER_PRIVATE_KEY: 0xac0974bec39a17e36ba4a6b4d238ff944bacb478cbed5efcae784d7bf4f2ff80
       EWDS_E2E_CLIENT_ID: ${EWDS_E2E_CLIENT_ID:-gsye2e}
       EWDS_COMMUNITY_CLIENT_ID: ${EWDS_E2E_COMMUNITY_CLIENT_ID:-gsye2ecommunityclient}
       COMMUNITY_CLIENT_PRIVATE_KEY: ${COMMUNITY_CLIENT_PRIVATE_KEY:-0xac0974bec39a17e36ba4a6b4d238ff944bacb478cbed5efcae784d7bf4f2ff80}

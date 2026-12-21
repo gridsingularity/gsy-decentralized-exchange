@@ -145,22 +145,14 @@ async fn mine_empty_blocks(world: &MyWorld, count: usize) {
     }
 }
 
-/// Seconds between two clearings of a spot market, when the stack runs
-/// pay-as-clear. The matching engine then clears on this schedule and not on
-/// block boundaries.
+/// Seconds between two clearings of a pay-as-clear Spot market. The matching
+/// engine clears the pay-as-clear markets on this schedule and not on block
+/// boundaries.
 ///
 /// The spot markets open on the quarter hours, so with an interval that
 /// divides the market window and the quarter hour, every multiple of the
 /// interval is a clearing time of every open market.
-fn pay_as_clear_clearing_interval() -> Option<u64> {
-    let matching_algorithm = env::var("MATCHING_ALGORITHM")
-        .ok()
-        .and_then(|value| value.parse::<MatchingAlgorithm>().ok())
-        .unwrap_or_default();
-    if !matches!(matching_algorithm, MatchingAlgorithm::PayAsClear) {
-        return None;
-    }
-
+fn pay_as_clear_clearing_interval() -> u64 {
     let schedule = ClearingSchedule::from_env().expect("Invalid clearing schedule");
     let window_seconds = ((GLOBAL_CONSTANTS.spot_market_close_offset_min
         - GLOBAL_CONSTANTS.spot_market_open_offset_min)
@@ -174,7 +166,7 @@ fn pay_as_clear_clearing_interval() -> Option<u64> {
         schedule.clearings_per_market,
         window_seconds
     );
-    Some(interval)
+    interval
 }
 
 /// Seconds the matching engine gets to clear and submit matches after a clearing time.
@@ -215,18 +207,19 @@ mod clearing_window_tests {
     }
 }
 
-async fn wait_for_next_clearing(interval: u64) {
-    let now = current_unix_time();
-    let wait = interval - now % interval + CLEARING_MARGIN_SECONDS;
+async fn wait_for_next_clearing() {
+    let interval = pay_as_clear_clearing_interval();
+    let wait = interval - current_unix_time() % interval + CLEARING_MARGIN_SECONDS;
     info!("Waiting {} s for the next pay-as-clear clearing", wait);
     sleep(Duration::from_secs(wait)).await;
 }
 
-/// Triggers a matching run: mines up to the next matching block for
-/// pay-as-bid, waits for the next clearing time for pay-as-clear.
+/// Triggers a matching run of the scenario's markets: mines up to the next
+/// matching block for pay-as-bid, waits for the next clearing time for
+/// pay-as-clear.
 pub(crate) async fn mine_until_matching_block(world: &MyWorld, max_blocks: usize) {
-    if let Some(interval) = pay_as_clear_clearing_interval() {
-        wait_for_next_clearing(interval).await;
+    if world.matching_algorithm == MatchingAlgorithm::PayAsClear {
+        wait_for_next_clearing().await;
         return;
     }
 
@@ -253,11 +246,13 @@ pub(crate) async fn mine_until_matching_block(world: &MyWorld, max_blocks: usize
     );
 }
 
-/// Makes sure that an order book of `required_blocks` orders (one block each)
-/// can be submitted before the next matching run.
-pub(crate) async fn align_to_matching_window(world: &MyWorld, required_blocks: u64) {
-    if let Some(interval) = pay_as_clear_clearing_interval() {
-        let delay = submission_delay(current_unix_time(), interval, required_blocks);
+/// Makes sure that `order_count` orders (one block each) can be submitted
+/// before the next matching run of the scenario's markets, so that one run
+/// sees all of them.
+pub(crate) async fn align_to_matching_window(world: &MyWorld, order_count: u64) {
+    if world.matching_algorithm == MatchingAlgorithm::PayAsClear {
+        let interval = pay_as_clear_clearing_interval();
+        let delay = submission_delay(current_unix_time(), interval, order_count);
         if delay > 0 {
             info!("Waiting {delay} s for room to submit the full order book");
             sleep(Duration::from_secs(delay)).await;
@@ -267,9 +262,9 @@ pub(crate) async fn align_to_matching_window(world: &MyWorld, required_blocks: u
 
     let matching_block_interval = matching_block_interval();
     assert!(
-        required_blocks < matching_block_interval,
+        order_count < matching_block_interval,
         "A {}-block order submission cannot fit in a {}-block matching interval",
-        required_blocks,
+        order_count,
         matching_block_interval
     );
 
@@ -281,7 +276,7 @@ pub(crate) async fn align_to_matching_window(world: &MyWorld, required_blocks: u
         .as_u64();
     let blocks_until_trigger = matching_block_interval - (latest_block % matching_block_interval);
 
-    if blocks_until_trigger <= required_blocks {
+    if blocks_until_trigger <= order_count {
         info!(
             "Only {} blocks remain in the current matching interval; advancing to the next boundary",
             blocks_until_trigger
@@ -579,15 +574,16 @@ impl PreparedOrder {
         assert_eq!(receipt.status, Some(1.into()), "Custom placeOrder reverted");
     }
 
-    async fn wait_until_indexed(&self, world: &MyWorld) {
+    async fn wait_until_indexed(&self, world: &MyWorld) -> DbOrderSchema {
         let market = bytes16_to_uuid_string(self.params.2);
         let indexed_order = wait_for_order_in_market(world, &market, &self.id()).await;
-        assert_indexed_requirements(indexed_order.requirements, self.requirements.clone());
+        assert_indexed_requirements(indexed_order.requirements.clone(), self.requirements.clone());
         assert_eq!(
             indexed_order.attributes.as_ref(),
             self.attributes.as_ref(),
             "Listener-indexed attributes differ from the submitted on-chain attributes"
         );
+        indexed_order
     }
 }
 
@@ -915,8 +911,7 @@ async fn submit_offer(world: &mut MyWorld, user_name: String) {
     .await
     .expect("Failed to publish offer order");
 
-    // Matching runs on block boundaries. Fast-forward local Anvil after both
-    // orders are present in the registry.
+    // Trigger matching after both orders are present in the registry.
     mine_until_matching_block(world, matching_block_interval() as usize + 1).await;
 }
 
@@ -1759,10 +1754,9 @@ async fn verify_preference_policy_pair(
         "preferred" => 1,
         _ => panic!("Unknown expected match type: {match_type}"),
     };
-    let algorithm = env::var("MATCHING_ALGORITHM").unwrap_or_else(|_| "pay_as_bid".into());
-    let expected_price = match algorithm.parse::<primitives::MatchingAlgorithm>().unwrap() {
-        primitives::MatchingAlgorithm::PayAsBid => pay_as_bid,
-        primitives::MatchingAlgorithm::PayAsClear => {
+    let expected_price = match world.matching_algorithm {
+        MatchingAlgorithm::PayAsBid => pay_as_bid,
+        MatchingAlgorithm::PayAsClear => {
             match env::var("PAY_AS_CLEAR_PRICING").unwrap_or_else(|_| "max_offer".into())
                 .trim().to_ascii_lowercase().as_str() {
                 "max_offer" => max_offer,
@@ -1830,9 +1824,10 @@ async fn verify_residual_lifecycle(world: &mut MyWorld, side: String, consumptio
     assert!(matches!(consumption.as_str(), "same-batch" | "later-cycle"));
     let is_bid = side == "bid";
     let later = consumption == "later-cycle";
-    align_to_matching_window(world, 3).await;
-    let bid_id = place_custom_order(
+    let market = world.last_market_id.expect("Missing market id");
+    let bid = prepare_order(
         world,
+        market,
         "alice",
         true,
         if is_bid { 6.0 } else { 2.0 },
@@ -1845,8 +1840,9 @@ async fn verify_residual_lifecycle(world: &mut MyWorld, side: String, consumptio
         None,
     )
     .await;
-    let offer_id = place_custom_order(
+    let offer = prepare_order(
         world,
+        market,
         "bob",
         false,
         if is_bid { 2.0 } else { 6.0 },
@@ -1857,11 +1853,24 @@ async fn verify_residual_lifecycle(world: &mut MyWorld, side: String, consumptio
         }),
     )
     .await;
-    let parent_id = if is_bid { &bid_id } else { &offer_id };
-    let parent = wait_for_order_in_offchain_storage(world, parent_id).await;
+    let counter = prepare_order(world, market, "charlie", !is_bid, 4.0, 12.0, None, None).await;
+    let (parent_order, preferred) = if is_bid { (&bid, &offer) } else { (&offer, &bid) };
+    let (bid_id, offer_id, counter_id) = (bid.id(), offer.id(), counter.id());
+
+    // A previous block trigger can still be in flight. Keep the book one-sided
+    // until every counterorder needed in the first batch is indexed.
+    align_to_matching_window(world, if later { 2 } else { 3 }).await;
+    preferred.submit(world).await;
+    preferred.wait_until_indexed(world).await;
+    if !later {
+        counter.submit(world).await;
+        counter.wait_until_indexed(world).await;
+    }
+    parent_order.submit(world).await;
+    let parent = parent_order.wait_until_indexed(world).await;
     let registry = OrderRegistryContract::new(world.order_registry_address, world.provider.clone());
     let mut expected_params = registry
-        .get_order(uuid_v4_to_bytes16(parent_id).unwrap())
+        .get_order(parent_order.params.0)
         .call()
         .await
         .expect("Failed to read original order");
@@ -1888,11 +1897,10 @@ async fn verify_residual_lifecycle(world: &mut MyWorld, side: String, consumptio
             1,
             "Residual must be open before its next fill"
         );
+        counter.submit(world).await;
+        counter.wait_until_indexed(world).await;
     }
 
-    // The second pair has no matching partner preference, so it uses the standard phase.
-    let counter_id = place_custom_order(world, "charlie", !is_bid, 4.0, 12.0, None, None).await;
-    wait_for_order_in_offchain_storage(world, &counter_id).await;
     mine_until_matching_block(world, matching_block_interval() as usize + 1).await;
 
     let mut chain = None;

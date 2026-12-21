@@ -8,40 +8,43 @@ use serde::{de::DeserializeOwned, Deserialize, Serialize};
 #[cfg(feature = "ethers")]
 pub mod transaction;
 
-/// EWDS topics can have other readers. Authenticate and encrypt both directions;
-/// a reply is bound to the nonce of the request that elicited it.
+/// The journal can contain a signed transaction before it is broadcast.
+/// Only storage and the submitting service should be able to read it in transit.
 #[derive(Clone, Serialize, Deserialize)]
-pub struct Packet {
+pub struct EncryptedPacket {
     pub service: String,
     pub nonce: String,
     pub body: String,
 }
 
-pub struct Credential {
+pub struct ServiceKey {
     service: String,
     key: aead::LessSafeKey,
 }
 
 #[derive(Serialize, Deserialize)]
-pub struct Command {
+pub struct JournalRequest {
     pub issued_at: i64,
     pub scope: String,
-    pub update: Option<Update>,
+    /// Omit the update to read the current entry.
+    pub update: Option<JournalUpdate>,
 }
 
 #[derive(Clone, Serialize, Deserialize)]
-pub struct Update {
+pub struct JournalUpdate {
+    /// Only write if the stored revision matches. Zero creates the entry.
     pub expected: i64,
+    /// Clearing a completed submission keeps its revision to reject stale writes.
     pub value: Option<String>,
 }
 
 #[derive(Default, Deserialize, Serialize, PartialEq, Eq)]
-pub struct Entry {
+pub struct JournalEntry {
     pub revision: i64,
     pub value: Option<String>,
 }
 
-impl Credential {
+impl ServiceKey {
     pub fn new(service: &str, secret: &str) -> Result<Self> {
         ensure!(
             !service.is_empty()
@@ -69,15 +72,36 @@ impl Credential {
         )
     }
 
-    fn aad(&self, request: Option<&str>) -> aead::Aad<String> {
-        aead::Aad::from(format!(
-            "gsy/recovery/v1/{}/{}",
-            self.service,
-            request.unwrap_or("request")
-        ))
+    pub fn encrypt_request(&self, request: &JournalRequest) -> Result<EncryptedPacket> {
+        self.encrypt(request, "request")
     }
 
-    pub fn seal<T: Serialize>(&self, data: &T, request: Option<&str>) -> Result<Packet> {
+    pub fn decrypt_request(&self, packet: &EncryptedPacket) -> Result<JournalRequest> {
+        self.decrypt(packet, "request")
+    }
+
+    // Bind each response to the original request, even on shared EWDS topics.
+    pub fn encrypt_response(
+        &self,
+        request: &EncryptedPacket,
+        entry: &JournalEntry,
+    ) -> Result<EncryptedPacket> {
+        self.encrypt(entry, &request.nonce)
+    }
+
+    pub fn decrypt_response(
+        &self,
+        request: &EncryptedPacket,
+        response: &EncryptedPacket,
+    ) -> Result<JournalEntry> {
+        self.decrypt(response, &request.nonce)
+    }
+
+    fn authenticated_context(&self, context: &str) -> aead::Aad<String> {
+        aead::Aad::from(format!("gsy/recovery/v1/{}/{context}", self.service))
+    }
+
+    fn encrypt<T: Serialize>(&self, data: &T, context: &str) -> Result<EncryptedPacket> {
         let mut nonce = [0; aead::NONCE_LEN];
         SystemRandom::new()
             .fill(&mut nonce)
@@ -87,18 +111,18 @@ impl Credential {
         self.key
             .seal_in_place_append_tag(
                 aead::Nonce::assume_unique_for_key(nonce),
-                self.aad(request),
+                self.authenticated_context(context),
                 &mut body,
             )
-            .map_err(|_| anyhow!("Cannot seal recovery record"))?;
-        Ok(Packet {
+            .map_err(|_| anyhow!("Cannot encrypt recovery record"))?;
+        Ok(EncryptedPacket {
             service: self.service.clone(),
             nonce: hex::encode(nonce),
             body: hex::encode(body),
         })
     }
 
-    pub fn open<T: DeserializeOwned>(&self, packet: &Packet, request: Option<&str>) -> Result<T> {
+    fn decrypt<T: DeserializeOwned>(&self, packet: &EncryptedPacket, context: &str) -> Result<T> {
         ensure!(
             packet.service == self.service && packet.body.len() <= 2 * (512 * 1024 + 16),
             "Invalid recovery packet"
@@ -106,39 +130,39 @@ impl Credential {
         let mut nonce = [0; aead::NONCE_LEN];
         hex::decode_to_slice(&packet.nonce, &mut nonce)?;
         let mut body = hex::decode(&packet.body)?;
-        let plain = self
+        let plaintext = self
             .key
             .open_in_place(
                 aead::Nonce::assume_unique_for_key(nonce),
-                self.aad(request),
+                self.authenticated_context(context),
                 &mut body,
             )
             .map_err(|_| anyhow!("Invalid recovery packet"))?;
-        Ok(serde_json::from_slice(plain)?)
+        Ok(serde_json::from_slice(plaintext)?)
     }
 }
 
 #[derive(Clone)]
 pub struct Journal {
-    storage: std::sync::Arc<crate::offchain_storage::OffchainStorageClient>,
-    credential: std::sync::Arc<Credential>,
+    storage_client: std::sync::Arc<crate::offchain_storage::OffchainStorageClient>,
+    service_key: std::sync::Arc<ServiceKey>,
     scope: String,
 }
 
 impl Journal {
     pub fn new(
-        storage: crate::offchain_storage::OffchainStorageClient,
+        storage_client: crate::offchain_storage::OffchainStorageClient,
         scope: String,
     ) -> Result<Self> {
         Ok(Self {
-            storage: storage.into(),
-            credential: Credential::from_env()?.into(),
+            storage_client: storage_client.into(),
+            service_key: ServiceKey::from_env()?.into(),
             scope,
         })
     }
 
-    pub fn child(&self, id: &str) -> Self {
-        let hash = ring::digest::digest(&ring::digest::SHA256, id.as_bytes());
+    pub fn for_event(&self, event_id: &str) -> Self {
+        let hash = ring::digest::digest(&ring::digest::SHA256, event_id.as_bytes());
         Self {
             scope: format!("{}:{}", self.scope, hex::encode(hash)),
             ..self.clone()
@@ -147,8 +171,8 @@ impl Journal {
 
     pub async fn read<T: DeserializeOwned>(&self) -> Result<(i64, Option<T>)> {
         let entry = self
-            .storage
-            .recovery_sync(&self.credential, &self.scope, None)
+            .storage_client
+            .recovery_sync(&self.service_key, &self.scope, None)
             .await?;
         Ok((
             entry.revision,
@@ -163,11 +187,11 @@ impl Journal {
     pub async fn write<T: Serialize>(&self, expected: i64, data: Option<&T>) -> Result<i64> {
         let value = data.map(serde_json::to_string).transpose()?;
         Ok(self
-            .storage
+            .storage_client
             .recovery_sync(
-                &self.credential,
+                &self.service_key,
                 &self.scope,
-                Some(Update { expected, value }),
+                Some(JournalUpdate { expected, value }),
             )
             .await?
             .revision)

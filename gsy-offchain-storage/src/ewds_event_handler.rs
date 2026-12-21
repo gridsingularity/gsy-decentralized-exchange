@@ -1,6 +1,6 @@
 use crate::db::measurements_service::insert_measurements;
 use crate::db::{notification_outbox, DatabaseWrapper};
-use crate::ewds_handler::{send_message_with_fqcn, EwdsHandlerConfig};
+use crate::ewds_handler::EwdsHandlerConfig;
 use anyhow::{anyhow, Context, Result};
 use chrono::{DateTime, Utc};
 use primitives::db_api_schema::{
@@ -13,10 +13,7 @@ use primitives::ewds::dto::{
     EwdsClearingResultDto, EwdsCommunityDto, EwdsEventEnvelope, EwdsFacilityDto, EwdsMarketDto,
     EwdsMeasurementDto, EwdsOrderDto, EwdsSiteDto, EwdsTradeDto,
 };
-use primitives::ewds::{
-    invalid_event, is_invalid_event, parse_batch, EwdsClient, EwdsClientConfig, EwdsEventType,
-};
-use reqwest::Client;
+use primitives::ewds::{invalid_event, is_invalid_event, parse_batch, EwdsClient, EwdsEventType};
 use serde::Serialize;
 use serde_json::Value;
 use std::future::Future;
@@ -42,8 +39,8 @@ const DB_RETRY_DELAY_MS: u64 = 500;
 pub struct EwdsEventPublisher {
     db: DatabaseWrapper,
     source: Option<String>,
-    client: Client,
-    config: EwdsHandlerConfig,
+    client: EwdsClient,
+    delivery_timeout: Duration,
 }
 
 impl EwdsEventPublisher {
@@ -51,8 +48,8 @@ impl EwdsEventPublisher {
         Self {
             db,
             source: None,
-            client: Client::new(),
-            config,
+            client: config.ewds_client(),
+            delivery_timeout: Duration::from_millis(config.response_send_timeout_ms),
         }
     }
 
@@ -63,7 +60,7 @@ impl EwdsEventPublisher {
         }
     }
 
-    pub async fn publish_order_status_event(&self, orders: Vec<DbOrderSchema>) -> Result<()> {
+    pub async fn enqueue_order_status_event(&self, orders: Vec<DbOrderSchema>) -> Result<()> {
         let occurred_at = orders
             .iter()
             .filter_map(|order| order.status_updated_at)
@@ -80,7 +77,7 @@ impl EwdsEventPublisher {
         .await
     }
 
-    pub async fn publish_trade_event(&self, trades: Vec<DbTradeSchema>) -> Result<()> {
+    pub async fn enqueue_trade_event(&self, trades: Vec<DbTradeSchema>) -> Result<()> {
         let occurred_at = trades
             .iter()
             .map(|trade| trade.status_updated_at.unwrap_or(trade.creation_time))
@@ -98,8 +95,8 @@ impl EwdsEventPublisher {
     }
 
     /// Re-read persisted statuses so replayed events cannot publish stale payloads.
-    pub async fn publish_stored_trades(&self, trade_ids: &[String]) -> Result<()> {
-        if !self.config.enabled || trade_ids.is_empty() {
+    pub async fn enqueue_stored_trades(&self, trade_ids: &[String]) -> Result<()> {
+        if trade_ids.is_empty() {
             return Ok(());
         }
         let mut trades = Vec::with_capacity(trade_ids.len());
@@ -112,10 +109,10 @@ impl EwdsEventPublisher {
                 .with_context(|| format!("Missing trade {} for status notification", trade_id))?;
             trades.push(trade);
         }
-        self.publish_trade_event(trades).await
+        self.enqueue_trade_event(trades).await
     }
 
-    pub async fn publish_clearing_result_event(
+    pub async fn enqueue_clearing_result_event(
         &self,
         clearing_results: Vec<ClearingResultSchema>,
     ) -> Result<()> {
@@ -135,7 +132,7 @@ impl EwdsEventPublisher {
         .await
     }
 
-    pub async fn publish_market_event(
+    pub async fn enqueue_market_event(
         &self,
         markets: Vec<EwdsMarketDto>,
         occurred_at: DateTime<Utc>,
@@ -173,21 +170,14 @@ impl EwdsEventPublisher {
         .await
     }
 
-    pub async fn deliver_next(&self) -> Result<bool> {
+    pub async fn publish_next(&self) -> Result<bool> {
         let Some(event) = notification_outbox::next(&self.db).await? else {
             return Ok(false);
         };
         tokio::time::timeout(
-            Duration::from_millis(self.config.response_send_timeout_ms),
-            send_message_with_fqcn(
-                &self.client,
-                &self.config,
-                self.config.event_publish_fqcn.clone(),
-                event.event_id,
-                self.config.event_topic(event.event_type).to_string(),
-                event.payload,
-                true,
-            ),
+            self.delivery_timeout,
+            self.client
+                .publish_event_payload_to_all(event.event_type, &event.event_id, event.payload),
         )
         .await
         .with_context(|| format!("Timed out delivering notification {}", event.key))?
@@ -199,7 +189,7 @@ impl EwdsEventPublisher {
     pub async fn run(self) {
         let mut retry_delay = Duration::from_secs(1);
         loop {
-            match self.deliver_next().await {
+            match self.publish_next().await {
                 Ok(true) => retry_delay = Duration::from_secs(1),
                 Ok(false) => sleep(Duration::from_secs(1)).await,
                 Err(error) => {
@@ -213,17 +203,12 @@ impl EwdsEventPublisher {
 }
 
 pub async fn start_ewds_event_subscriber(db: DatabaseWrapper, config: EwdsHandlerConfig) {
-    if !config.enabled {
-        info!("EWDS event subscriber disabled");
-        return;
-    }
-
     info!(
         "Starting EWDS event subscriber (gateway={}, fqcn={})",
         config.gateway_url, config.event_subscribe_fqcn
     );
 
-    let client = event_client(&config);
+    let client = config.ewds_client();
     let db = &db;
     let locks: std::collections::HashMap<_, _> = SUBSCRIBED_EVENT_TYPES
         .iter()
@@ -246,27 +231,6 @@ pub async fn start_ewds_event_subscriber(db: DatabaseWrapper, config: EwdsHandle
         }
     });
     tokio::join!(startup, subscriber);
-}
-
-/// The client the subscriber polls events with. It only polls, so the query settings keep their
-/// defaults.
-fn event_client(config: &EwdsHandlerConfig) -> EwdsClient {
-    EwdsClient::new(EwdsClientConfig {
-        gateway_base: config.gateway_url.clone(),
-        topic_owner: config.topic_owner.clone(),
-        topic_version: config.topic_version.clone(),
-        consumer_client_id: config.request_client_id.clone(),
-        event_poll_interval_ms: config.event_poll_interval_ms,
-        event_publish_fqcn: config.event_publish_fqcn.clone(),
-        event_subscribe_fqcn: config.event_subscribe_fqcn.clone(),
-        event_batch_size: config.request_batch_size,
-        event_topics: config.event_topics.clone(),
-        ..EwdsClientConfig::from_env(
-            "EWDS_REQUEST_CLIENT_ID",
-            "gsyoffchainstorage",
-            config.response_send_timeout_ms,
-        )
-    })
 }
 
 pub async fn handle_event(db: &DatabaseWrapper, envelope: EwdsEventEnvelope<Value>) -> Result<()> {
