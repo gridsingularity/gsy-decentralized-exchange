@@ -46,6 +46,79 @@ fn crossing_book() -> MatchingData {
 }
 
 #[test]
+fn own_offer_does_not_block_another_seller_or_count_as_remaining_supply() {
+    let mut own_offer = order("own-offer", OrderEnum::Offer, 1, 10);
+    own_offer.created_by = "alice".into();
+
+    for policy in POLICIES {
+        for (supply, expected_price, residual) in [(2, 15, Some(1)), (1, 20, None)] {
+            let other_offer = order("bob", OrderEnum::Offer, supply, 15);
+            let matches = book(
+                vec![order("alice", OrderEnum::Bid, 1, 20)],
+                vec![own_offer.clone(), other_offer],
+            )
+            .pay_as_clear_with_pricing(policy);
+
+            assert_eq!(matches.len(), 1);
+            let trade = &matches[0];
+            assert_eq!(trade.offer.created_by, "bob");
+            assert_eq!(trade.selected_energy, 1);
+            assert_eq!(trade.energy_rate, expected_price);
+            assert_eq!(trade.residual_offer.as_ref().map(|o| o.energy), residual);
+        }
+    }
+}
+
+#[test]
+fn own_bid_does_not_block_another_buyer() {
+    let mut own_bid = order("own-bid", OrderEnum::Bid, 1, 20);
+    own_bid.created_by = "alice".into();
+
+    for policy in POLICIES {
+        let matches = book(
+            vec![own_bid.clone(), order("bob", OrderEnum::Bid, 2, 15)],
+            vec![order("alice", OrderEnum::Offer, 1, 10)],
+        )
+        .pay_as_clear_with_pricing(policy);
+
+        assert_eq!(matches.len(), 1);
+        let trade = &matches[0];
+        assert_eq!(trade.bid.created_by, "bob");
+        assert_eq!(trade.selected_energy, 1);
+        assert_eq!(trade.energy_rate, 15);
+        assert_eq!(trade.residual_bid.as_ref().unwrap().energy, 1);
+    }
+}
+
+#[test]
+fn a_skipped_bid_can_fill_later_only_at_a_price_all_trades_accept() {
+    let mut own_offer = order("own-offer", OrderEnum::Offer, 1, 10);
+    own_offer.created_by = "alice".into();
+
+    for (policy, crossing_price) in POLICIES.into_iter().zip([10, 14, 12]) {
+        for (rate, expected_count, price) in [(13, 2, 14), (15, 1, crossing_price)] {
+            let matches = book(
+                vec![
+                    order("alice", OrderEnum::Bid, 1, 20),
+                    order("bob", OrderEnum::Bid, 1, 14),
+                ],
+                vec![own_offer.clone(), order("carol", OrderEnum::Offer, 1, rate)],
+            )
+            .pay_as_clear_with_pricing(policy);
+
+            assert_eq!(matches.len(), expected_count);
+            assert_eq!(matches[0].bid.created_by, "bob");
+            assert_eq!(matches[0].offer.created_by, "alice");
+            if expected_count == 2 {
+                assert_eq!(matches[1].bid.created_by, "alice");
+                assert_eq!(matches[1].offer.created_by, "carol");
+            }
+            assert!(matches.iter().all(|trade| trade.energy_rate == price));
+        }
+    }
+}
+
+#[test]
 fn policies_change_price_without_changing_accepted_volume_or_pairs() {
     for (policy, expected_price) in POLICIES.into_iter().zip([10, 17, 13]) {
         let matches = crossing_book().pay_as_clear_with_pricing(policy);
