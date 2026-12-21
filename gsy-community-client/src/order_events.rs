@@ -75,7 +75,7 @@ pub async fn start_order_event_subscriber() -> Result<()> {
             signer.address()
         ),
     )?;
-    handler.drain(&journal).await?;
+    handler.finish_journaled_event(&journal).await?;
 
     info!(
         "Starting EWDS order event subscriber (order_registry={})",
@@ -83,7 +83,7 @@ pub async fn start_order_event_subscriber() -> Result<()> {
     );
     tokio::select! {
         _ = handler.ewds_client.run_event_subscriber(&[EwdsEventType::Order], |envelope| async {
-            handler.accept_durably(&journal, envelope).await
+            handler.save_and_finish_event(&journal, envelope).await
         }) => Err(anyhow!("EWDS order subscriber stopped")),
         error = watch_node(&handler.order_registry) => Err(error),
     }
@@ -134,19 +134,22 @@ struct ActiveWork<'a> {
     journal: &'a Journal,
     revision: i64,
     work: OrderWork,
-    dirty: bool,
+    save_unconfirmed: bool,
 }
 
 impl ActiveWork<'_> {
-    async fn save(&mut self, event: EwdsEventEnvelope<Vec<EwdsOrderDto>>) -> Result<()> {
+    async fn record_rejection(
+        &mut self,
+        event: EwdsEventEnvelope<Vec<EwdsOrderDto>>,
+    ) -> Result<()> {
         self.work.rejections.push(event);
-        self.persist().await
+        self.save_to_journal().await
     }
 
-    async fn persist(&mut self) -> Result<()> {
-        self.dirty = true;
+    async fn save_to_journal(&mut self) -> Result<()> {
+        self.save_unconfirmed = true;
         self.revision = self.journal.write(self.revision, Some(&self.work)).await?;
-        self.dirty = false;
+        self.save_unconfirmed = false;
         Ok(())
     }
 }
@@ -177,7 +180,7 @@ impl OrderEventHandler {
         self.process(envelope, None).await
     }
 
-    async fn accept_durably(
+    async fn save_and_finish_event(
         &self,
         journal: &Journal,
         envelope: EwdsEventEnvelope<Value>,
@@ -185,8 +188,8 @@ impl OrderEventHandler {
         let mut delay = Duration::from_secs(1);
         loop {
             let result: Result<()> = async {
-                let revision = self.drain(journal).await?;
-                let done = journal.child(&envelope.event_id);
+                let revision = self.finish_journaled_event(journal).await?;
+                let done = journal.for_event(&envelope.event_id);
                 if done.read::<()>().await?.0 == 0 {
                     journal
                         .write(
@@ -199,7 +202,7 @@ impl OrderEventHandler {
                             }),
                         )
                         .await?;
-                    self.drain(journal).await?;
+                    self.finish_journaled_event(journal).await?;
                 }
                 Ok(())
             }
@@ -215,22 +218,22 @@ impl OrderEventHandler {
         }
     }
 
-    async fn drain(&self, journal: &Journal) -> Result<i64> {
+    async fn finish_journaled_event(&self, journal: &Journal) -> Result<i64> {
         let (revision, work) = journal.read::<OrderWork>().await?;
         let Some(work) = work else { return Ok(revision) };
-        let done = journal.child(&work.envelope.event_id);
+        let done = journal.for_event(&work.envelope.event_id);
         let mut active = ActiveWork {
             revision,
             work,
             journal,
-            dirty: false,
+            save_unconfirmed: false,
         };
         if done.read::<()>().await?.0 == 0 {
             let envelope = active.work.envelope.clone();
             self.resume_placement(&mut active).await?;
             let result = self.process(envelope, Some(&mut active)).await;
             // A save with an unknown outcome must be re-read, not published from memory.
-            if active.dirty {
+            if active.save_unconfirmed {
                 result?;
                 bail!("Order journal was not saved");
             }
@@ -241,7 +244,7 @@ impl OrderEventHandler {
                 )
                 .await??;
                 active.work.delivered += 1;
-                active.persist().await?;
+                active.save_to_journal().await?;
             }
             if let Err(e) = result {
                 if !primitives::ewds::is_invalid_event(&e) {
@@ -433,7 +436,7 @@ impl OrderEventHandler {
                 }
                 primitives::recovery::transaction::Progress::Displaced(replacement) => {
                     *signed = replacement;
-                    active.persist().await?;
+                    active.save_to_journal().await?;
                 }
             }
         };
@@ -454,7 +457,7 @@ impl OrderEventHandler {
             _ => bail!("Unknown receipt status for {:?}", receipt.transaction_hash),
         };
         active.work.pending = None;
-        active.persist().await?;
+        active.save_to_journal().await?;
         Ok(Some(placement))
     }
 
@@ -480,7 +483,7 @@ impl OrderEventHandler {
             SignedTransaction::prepare(&self.order_registry.contract.client(), call.gas(gas).tx)
                 .await?;
         active.work.pending = Some((submission.clone(), signed));
-        active.persist().await?;
+        active.save_to_journal().await?;
         self.resume_placement(active)
             .await?
             .context("Missing journaled order")
@@ -591,7 +594,7 @@ async fn reject(
 ) -> Result<()> {
     let event = rejection_event(submission, reason);
     if let Some(active) = active {
-        return active.save(event).await;
+        return active.record_rejection(event).await;
     }
     let result = timeout(
         Duration::from_millis(EWDS_TIMEOUT_MS),

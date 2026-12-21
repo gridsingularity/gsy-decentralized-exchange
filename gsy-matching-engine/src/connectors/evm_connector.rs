@@ -223,7 +223,7 @@ pub async fn evm_subscribe(
             "gsymatchingengine",
         )
     };
-    let mut submitter = MatchSubmitter::connect(
+    let mut submitter = MatchSubmitter::init(
         provider.clone(),
         &trade_matching_address,
         &matching_engine_private_key,
@@ -260,7 +260,7 @@ pub async fn evm_subscribe(
                     )
                     .await;
                     submitter
-                        .track_clearings(&markets, &clearing_schedule, now)
+                        .sync_clearing_windows_to_journal(&markets, &clearing_schedule, now)
                         .await?;
                     last_discovery = now;
                     last_block_bucket = Some(block_bucket);
@@ -527,7 +527,7 @@ pub struct MatchSubmitter {
 }
 
 impl MatchSubmitter {
-    pub async fn connect(
+    pub async fn init(
         provider: Provider<Ws>,
         address: &str,
         key: &str,
@@ -551,18 +551,18 @@ impl MatchSubmitter {
             revision,
             state: state.unwrap_or_default(),
         };
-        me.reconcile().await?;
+        me.finish_pending_submission().await?;
         Ok(me)
     }
 
-    async fn save(&mut self) -> Result<()> {
+    async fn save_state_to_journal(&mut self) -> Result<()> {
         self.revision = self.journal.write(self.revision, Some(&self.state)).await?;
         Ok(())
     }
 
     // Only pay-as-clear needs a durable cursor. Keep closed markets in the
     // discovery cache, but retire their checkpoints and report missed rounds once.
-    async fn track_clearings(
+    async fn sync_clearing_windows_to_journal(
         &mut self,
         markets: &HashMap<String, TrackedMarket>,
         schedule: &ClearingSchedule,
@@ -592,7 +592,7 @@ impl MatchSubmitter {
             }
         }
         self.state.markets = windows;
-        self.save().await
+        self.save_state_to_journal().await
     }
 
     fn advance(&mut self, rounds: HashMap<String, u64>) {
@@ -608,17 +608,17 @@ impl MatchSubmitter {
             return Ok(());
         }
         self.advance(rounds);
-        self.save().await
+        self.save_state_to_journal().await
     }
 
-    async fn reconcile(&mut self) -> Result<()> {
+    async fn finish_pending_submission(&mut self) -> Result<()> {
         let receipt = loop {
             let Some((signed, _)) = &mut self.state.pending else { return Ok(()) };
             match signed.reconcile(&self.contract.client()).await? {
                 primitives::recovery::transaction::Progress::Mined(receipt) => break receipt,
                 primitives::recovery::transaction::Progress::Displaced(replacement) => {
                     *signed = replacement;
-                    self.save().await?;
+                    self.save_state_to_journal().await?;
                 }
             }
         };
@@ -634,7 +634,7 @@ impl MatchSubmitter {
         if success {
             self.advance(rounds);
         }
-        self.save().await?;
+        self.save_state_to_journal().await?;
         anyhow::ensure!(
             success,
             "submitMatches transaction {:?} reverted",
@@ -658,8 +658,8 @@ impl MatchSubmitter {
         let tx = self.contract.submit_matches(matches).tx;
         let signed = SignedTransaction::prepare(&self.contract.client(), tx).await?;
         self.state.pending = Some((signed, rounds));
-        self.save().await?;
-        self.reconcile().await
+        self.save_state_to_journal().await?;
+        self.finish_pending_submission().await
     }
 }
 

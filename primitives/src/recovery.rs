@@ -144,25 +144,25 @@ impl ServiceKey {
 
 #[derive(Clone)]
 pub struct Journal {
-    storage: std::sync::Arc<crate::offchain_storage::OffchainStorageClient>,
+    storage_client: std::sync::Arc<crate::offchain_storage::OffchainStorageClient>,
     service_key: std::sync::Arc<ServiceKey>,
     scope: String,
 }
 
 impl Journal {
     pub fn new(
-        storage: crate::offchain_storage::OffchainStorageClient,
+        storage_client: crate::offchain_storage::OffchainStorageClient,
         scope: String,
     ) -> Result<Self> {
         Ok(Self {
-            storage: storage.into(),
+            storage_client: storage_client.into(),
             service_key: ServiceKey::from_env()?.into(),
             scope,
         })
     }
 
-    pub fn child(&self, id: &str) -> Self {
-        let hash = ring::digest::digest(&ring::digest::SHA256, id.as_bytes());
+    pub fn for_event(&self, event_id: &str) -> Self {
+        let hash = ring::digest::digest(&ring::digest::SHA256, event_id.as_bytes());
         Self {
             scope: format!("{}:{}", self.scope, hex::encode(hash)),
             ..self.clone()
@@ -171,7 +171,7 @@ impl Journal {
 
     pub async fn read<T: DeserializeOwned>(&self) -> Result<(i64, Option<T>)> {
         let entry = self
-            .storage
+            .storage_client
             .recovery_sync(&self.service_key, &self.scope, None)
             .await?;
         Ok((
@@ -187,7 +187,7 @@ impl Journal {
     pub async fn write<T: Serialize>(&self, expected: i64, data: Option<&T>) -> Result<i64> {
         let value = data.map(serde_json::to_string).transpose()?;
         Ok(self
-            .storage
+            .storage_client
             .recovery_sync(
                 &self.service_key,
                 &self.scope,

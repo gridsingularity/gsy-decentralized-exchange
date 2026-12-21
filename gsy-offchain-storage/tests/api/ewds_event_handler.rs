@@ -292,16 +292,16 @@ fn trade(trade_uuid: &str, creation_time: u64) -> DbTradeSchema {
 }
 
 #[tokio::test]
-async fn publish_trade_event_sends_event_on_events_channel() {
+async fn publish_next_sends_trade_event_on_events_channel() {
     let server = mock_gateway().await;
     let app = init_app().await;
     let publisher = EwdsEventPublisher::new(app.db_wrapper.clone(), test_config(server.uri()));
 
     publisher
-        .publish_trade_event(vec![trade("trade-1", 950)])
+        .enqueue_trade_event(vec![trade("trade-1", 950)])
         .await
         .unwrap();
-    assert!(publisher.deliver_next().await.unwrap());
+    assert!(publisher.publish_next().await.unwrap());
 
     let requests = server.received_requests().await.unwrap();
     assert_eq!(requests.len(), 1, "expected exactly one gateway POST");
@@ -320,7 +320,7 @@ async fn publish_trade_event_sends_event_on_events_channel() {
 }
 
 #[tokio::test]
-async fn publish_trade_event_sends_several_trades_in_one_event() {
+async fn publish_next_sends_several_trades_in_one_event() {
     let server = mock_gateway().await;
     let app = init_app().await;
     let publisher = EwdsEventPublisher::new(app.db_wrapper.clone(), test_config(server.uri()));
@@ -328,10 +328,10 @@ async fn publish_trade_event_sends_several_trades_in_one_event() {
     let mut updated = trade("trade-1", 950);
     updated.status_updated_at = Some(ts(1_100));
     publisher
-        .publish_trade_event(vec![updated, trade("trade-2", 960)])
+        .enqueue_trade_event(vec![updated, trade("trade-2", 960)])
         .await
         .unwrap();
-    assert!(publisher.deliver_next().await.unwrap());
+    assert!(publisher.publish_next().await.unwrap());
 
     let requests = server.received_requests().await.unwrap();
     assert_eq!(requests.len(), 1, "expected exactly one gateway POST");
@@ -438,10 +438,10 @@ async fn every_event_gets_its_own_id() {
 
     for _ in 0..2 {
         publisher
-            .publish_trade_event(vec![trade("trade-1", 950)])
+            .enqueue_trade_event(vec![trade("trade-1", 950)])
             .await
             .unwrap();
-        assert!(publisher.deliver_next().await.unwrap());
+        assert!(publisher.publish_next().await.unwrap());
     }
 
     let requests = server.received_requests().await.unwrap();
@@ -459,7 +459,7 @@ async fn every_event_gets_its_own_id() {
 }
 
 #[tokio::test]
-async fn publish_clearing_result_event_sends_event_on_events_channel() {
+async fn publish_next_sends_clearing_result_event_on_events_channel() {
     let server = mock_gateway().await;
     let app = init_app().await;
     let publisher = EwdsEventPublisher::new(app.db_wrapper.clone(), test_config(server.uri()));
@@ -477,10 +477,10 @@ async fn publish_clearing_result_event_sends_event_on_events_channel() {
     };
 
     publisher
-        .publish_clearing_result_event(vec![clearing_result])
+        .enqueue_clearing_result_event(vec![clearing_result])
         .await
         .unwrap();
-    assert!(publisher.deliver_next().await.unwrap());
+    assert!(publisher.publish_next().await.unwrap());
 
     let requests = server.received_requests().await.unwrap();
     assert_eq!(requests.len(), 1, "expected exactly one gateway POST");
@@ -502,16 +502,16 @@ async fn publish_clearing_result_event_sends_event_on_events_channel() {
 }
 
 #[tokio::test]
-async fn publish_market_event_sends_event_on_events_channel() {
+async fn publish_next_sends_market_event_on_events_channel() {
     let server = mock_gateway().await;
     let app = init_app().await;
     let publisher = EwdsEventPublisher::new(app.db_wrapper.clone(), test_config(server.uri()));
 
     publisher
-        .publish_market_event(vec![market_event_dto()], ts(1_200))
+        .enqueue_market_event(vec![market_event_dto()], ts(1_200))
         .await
         .unwrap();
-    assert!(publisher.deliver_next().await.unwrap());
+    assert!(publisher.publish_next().await.unwrap());
 
     let requests = server.received_requests().await.unwrap();
     assert_eq!(requests.len(), 1, "expected exactly one gateway POST");
@@ -553,10 +553,10 @@ async fn enqueue_succeeds_but_delivery_reports_a_gateway_rejection() {
 
     // Enqueue succeeds independently of the gateway; failed delivery stays pending.
     publisher
-        .publish_market_event(vec![market_event_dto()], ts(1_200))
+        .enqueue_market_event(vec![market_event_dto()], ts(1_200))
         .await
         .unwrap();
-    assert!(publisher.deliver_next().await.is_err());
+    assert!(publisher.publish_next().await.is_err());
 
     assert_eq!(server.received_requests().await.unwrap().len(), 1);
     stop_app(app).await;
@@ -573,16 +573,16 @@ async fn sender_restart_after_gateway_receives_post_reuses_its_id_and_payload() 
     let mut config = test_config(slow.uri());
     config.response_send_timeout_ms = 60_000;
     let publisher = EwdsEventPublisher::new(app.db_wrapper.clone(), config);
-    publisher.publish_trade_event(vec![trade("trade-1", 950)]).await.unwrap();
-    let sending = tokio::spawn(async move { publisher.deliver_next().await });
+    publisher.enqueue_trade_event(vec![trade("trade-1", 950)]).await.unwrap();
+    let sending = tokio::spawn(async move { publisher.publish_next().await });
     let first = wait_for_gateway_messages(&slow, 1).await.remove(0);
     sending.abort();
     assert!(sending.await.unwrap_err().is_cancelled());
 
     let healthy = mock_gateway().await;
     let restarted = EwdsEventPublisher::new(app.db_wrapper.clone(), test_config(healthy.uri()));
-    assert!(restarted.deliver_next().await.unwrap());
-    assert!(!restarted.deliver_next().await.unwrap());
+    assert!(restarted.publish_next().await.unwrap());
+    assert!(!restarted.publish_next().await.unwrap());
     let repeated = wait_for_gateway_messages(&healthy, 1).await.remove(0);
     assert_eq!(first.transaction_id, repeated.transaction_id);
     assert_eq!(first.payload, repeated.payload);

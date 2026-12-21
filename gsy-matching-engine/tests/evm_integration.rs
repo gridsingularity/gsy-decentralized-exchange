@@ -541,8 +541,8 @@ async fn test_submit_matches_sends_matches_to_trade_matching_contract() {
     recovery::mount_journal(&server, "matcher", true).await;
     let address = format!("{contract_address:?}");
     let key = format!("{:x}", anvil.keys()[0].to_bytes());
-    let connect = || {
-        MatchSubmitter::connect(
+    let init = || {
+        MatchSubmitter::init(
             client.provider().clone(),
             &address,
             &key,
@@ -554,7 +554,7 @@ async fn test_submit_matches_sends_matches_to_trade_matching_contract() {
             ),
         )
     };
-    let mut initial = connect().await.unwrap();
+    let mut initial = init().await.unwrap();
     let nonce_before = client
         .get_transaction_count(client.address(), None)
         .await
@@ -564,9 +564,9 @@ async fn test_submit_matches_sends_matches_to_trade_matching_contract() {
         .await
         .is_err());
     // First restart mines the stored transaction, then loses the checkpoint.
-    assert!(connect().await.is_err());
+    assert!(init().await.is_err());
     // Second restart observes the same receipt without signing another transaction.
-    connect().await.unwrap();
+    init().await.unwrap();
     assert_eq!(
         client
             .get_transaction_count(client.address(), None)

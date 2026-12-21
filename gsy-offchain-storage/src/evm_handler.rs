@@ -138,7 +138,7 @@ impl OffchainStorageEvmHandler {
     }
 
     /// Read back persisted snapshots before publishing; HTTP-only operation stays local.
-    async fn publish_order_statuses(&self, order_ids: &[String]) -> Result<()> {
+    async fn enqueue_order_statuses(&self, order_ids: &[String]) -> Result<()> {
         if let Some(publisher) = &self.event_publisher {
             let mut orders = Vec::with_capacity(order_ids.len());
             for order_id in order_ids {
@@ -153,7 +153,7 @@ impl OffchainStorageEvmHandler {
                 orders.push(order);
             }
             if !orders.is_empty() {
-                publisher.publish_order_status_event(orders).await?;
+                publisher.enqueue_order_status_event(orders).await?;
             }
         }
         Ok(())
@@ -178,7 +178,7 @@ impl OffchainStorageEvmHandler {
             );
             publisher
                 .for_source(format!("expiry:{id}"))
-                .publish_order_status_event(expired)
+                .enqueue_order_status_event(expired)
                 .await?;
             orders
                 .update_many(
@@ -356,7 +356,7 @@ impl GsyEventHandler for OffchainStorageEvmHandler {
             .with_context(|| format!("Failed to insert order {} into DB", order_id_str))?;
 
         info!("Successfully indexed order from EVM");
-        self.publish_order_statuses(&[order_id_str]).await?;
+        self.enqueue_order_statuses(&[order_id_str]).await?;
         Ok(())
     }
 
@@ -385,7 +385,7 @@ impl GsyEventHandler for OffchainStorageEvmHandler {
             "Missing cancelled order {}",
             order_id
         );
-        self.publish_order_statuses(&[order_id]).await?;
+        self.enqueue_order_statuses(&[order_id]).await?;
         info!("Successfully marked order as cancelled");
         Ok(())
     }
@@ -452,11 +452,11 @@ impl GsyEventHandler for OffchainStorageEvmHandler {
         info!("Trade persisted and orders updated.");
 
         // Publish only once the trade and both order status updates are persisted.
-        self.publish_order_statuses(&[trade.bid_hash.clone(), trade.offer_hash.clone()])
+        self.enqueue_order_statuses(&[trade.bid_hash.clone(), trade.offer_hash.clone()])
             .await?;
         if let Some(publisher) = &self.event_publisher {
             publisher
-                .publish_stored_trades(&[trade_hash])
+                .enqueue_stored_trades(&[trade_hash])
                 .await?;
         }
 
@@ -495,7 +495,7 @@ impl GsyEventHandler for OffchainStorageEvmHandler {
         info!("Indexed penalty for trade {}", trade_id);
         if let Some(publisher) = &self.event_publisher {
             publisher
-                .publish_stored_trades(&[trade_id])
+                .enqueue_stored_trades(&[trade_id])
                 .await?;
         }
         Ok(())
@@ -559,12 +559,12 @@ impl GsyEventHandler for OffchainStorageEvmHandler {
             .mark_executed(&trade_id, block_timestamp)
             .await?;
         info!("Indexed delivery verification for trade {}", trade_id);
-        self.publish_order_statuses(&[bid_id, offer_id]).await?;
+        self.enqueue_order_statuses(&[bid_id, offer_id]).await?;
         // PenaltyRecorded already published this trade's terminal verdict.
         if trade.status != TradeStatus::Penalized {
             if let Some(publisher) = &self.event_publisher {
                 publisher
-                    .publish_stored_trades(&[trade_id])
+                    .enqueue_stored_trades(&[trade_id])
                     .await?;
             }
         }
@@ -602,7 +602,7 @@ impl GsyEventHandler for OffchainStorageEvmHandler {
             let market = EwdsMarketDto::try_from(market)
                 .context("Failed to convert the market for its market.event")?;
             publisher
-                .publish_market_event(vec![market], created_at)
+                .enqueue_market_event(vec![market], created_at)
                 .await?;
         }
 
@@ -657,7 +657,7 @@ impl GsyEventHandler for OffchainStorageEvmHandler {
 
         if let Some(publisher) = &self.event_publisher {
             publisher
-                .publish_clearing_result_event(vec![clearing_result])
+                .enqueue_clearing_result_event(vec![clearing_result])
                 .await?;
         }
         Ok(())

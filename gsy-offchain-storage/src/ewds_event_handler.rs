@@ -60,7 +60,7 @@ impl EwdsEventPublisher {
         }
     }
 
-    pub async fn publish_order_status_event(&self, orders: Vec<DbOrderSchema>) -> Result<()> {
+    pub async fn enqueue_order_status_event(&self, orders: Vec<DbOrderSchema>) -> Result<()> {
         let occurred_at = orders
             .iter()
             .filter_map(|order| order.status_updated_at)
@@ -77,7 +77,7 @@ impl EwdsEventPublisher {
         .await
     }
 
-    pub async fn publish_trade_event(&self, trades: Vec<DbTradeSchema>) -> Result<()> {
+    pub async fn enqueue_trade_event(&self, trades: Vec<DbTradeSchema>) -> Result<()> {
         let occurred_at = trades
             .iter()
             .map(|trade| trade.status_updated_at.unwrap_or(trade.creation_time))
@@ -95,7 +95,7 @@ impl EwdsEventPublisher {
     }
 
     /// Re-read persisted statuses so replayed events cannot publish stale payloads.
-    pub async fn publish_stored_trades(&self, trade_ids: &[String]) -> Result<()> {
+    pub async fn enqueue_stored_trades(&self, trade_ids: &[String]) -> Result<()> {
         if trade_ids.is_empty() {
             return Ok(());
         }
@@ -109,10 +109,10 @@ impl EwdsEventPublisher {
                 .with_context(|| format!("Missing trade {} for status notification", trade_id))?;
             trades.push(trade);
         }
-        self.publish_trade_event(trades).await
+        self.enqueue_trade_event(trades).await
     }
 
-    pub async fn publish_clearing_result_event(
+    pub async fn enqueue_clearing_result_event(
         &self,
         clearing_results: Vec<ClearingResultSchema>,
     ) -> Result<()> {
@@ -132,7 +132,7 @@ impl EwdsEventPublisher {
         .await
     }
 
-    pub async fn publish_market_event(
+    pub async fn enqueue_market_event(
         &self,
         markets: Vec<EwdsMarketDto>,
         occurred_at: DateTime<Utc>,
@@ -170,7 +170,7 @@ impl EwdsEventPublisher {
         .await
     }
 
-    pub async fn deliver_next(&self) -> Result<bool> {
+    pub async fn publish_next(&self) -> Result<bool> {
         let Some(event) = notification_outbox::next(&self.db).await? else {
             return Ok(false);
         };
@@ -189,7 +189,7 @@ impl EwdsEventPublisher {
     pub async fn run(self) {
         let mut retry_delay = Duration::from_secs(1);
         loop {
-            match self.deliver_next().await {
+            match self.publish_next().await {
                 Ok(true) => retry_delay = Duration::from_secs(1),
                 Ok(false) => sleep(Duration::from_secs(1)).await,
                 Err(error) => {
