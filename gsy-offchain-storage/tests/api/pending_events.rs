@@ -115,7 +115,7 @@ async fn restart_delivers_immutable_snapshots_in_order_without_reenqueuing_repla
     first.start_block(STREAM, 1).await.unwrap();
     first.handle_event(placement.clone()).await.unwrap();
     first.finish_block(STREAM, 901).await.unwrap(); // Unresolved identity, no notification yet.
-    assert!(!publisher.deliver_next().await.unwrap());
+    assert!(!publisher.publish_next().await.unwrap());
     register(&app, "owner").await;
     first
         .handle_event(event(
@@ -142,15 +142,15 @@ async fn restart_delivers_immutable_snapshots_in_order_without_reenqueuing_repla
         )
         .mount(&gateway)
         .await;
-    assert!(publisher.deliver_next().await.is_err());
+    assert!(publisher.publish_next().await.is_err());
     let first_attempt = gateway.received_requests().await.unwrap()[0].body.clone();
     let healthy = mock_gateway().await;
     let restarted = EwdsEventPublisher::new(app.db_wrapper.clone(), test_config(healthy.uri()));
-    assert!(restarted.deliver_next().await.unwrap());
-    assert!(restarted.deliver_next().await.unwrap());
+    assert!(restarted.publish_next().await.unwrap());
+    assert!(restarted.publish_next().await.unwrap());
     first.handle_event(placement).await.unwrap(); // Even replay after delivery is a no-op.
     first.finish_block(STREAM, 902).await.unwrap();
-    assert!(!restarted.deliver_next().await.unwrap());
+    assert!(!restarted.publish_next().await.unwrap());
     let requests = healthy.received_requests().await.unwrap();
     assert_eq!(requests.len(), 2);
     assert_eq!(requests[0].body, first_attempt);
@@ -199,8 +199,8 @@ async fn restart_recovers_expiry_when_no_submitted_orders_remain() {
         .await
         .unwrap();
     restarted.finish_block(STREAM, 921).await.unwrap();
-    assert!(publisher.deliver_next().await.unwrap());
-    assert!(!publisher.deliver_next().await.unwrap());
+    assert!(publisher.publish_next().await.unwrap());
+    assert!(!publisher.publish_next().await.unwrap());
     let message: EwdsSendMessageDto =
         serde_json::from_slice(&gateway.received_requests().await.unwrap()[0].body).unwrap();
     let event: serde_json::Value = serde_json::from_str(&message.payload).unwrap();
@@ -221,10 +221,10 @@ async fn restart_recovers_expiry_when_no_submitted_orders_remain() {
 async fn catching_up_is_not_an_empty_order_book_or_trade_set() {
     let app = init_app().await;
     let listener = handler(&app);
-    listener.set_projection_ready(false).await.unwrap();
+    listener.set_catching_up(true).await.unwrap();
     assert!(app.db_wrapper.orders().get_all_orders().await.is_err());
     assert!(app.db_wrapper.trades().get_all_trades().await.is_err());
-    listener.set_projection_ready(true).await.unwrap();
+    listener.set_catching_up(false).await.unwrap();
     assert!(app
         .db_wrapper
         .orders()
@@ -294,10 +294,11 @@ async fn missing_actor_and_partner_survive_restart_without_blocking_unrelated_in
         .unwrap();
     assert_eq!(response.status(), 500);
     let gateway = crate::ewds_handler::mock_gateway().await;
+    let config = crate::ewds_handler::test_config(gateway.uri());
     gsy_offchain_storage::ewds_handler::handle_request(
         &app.db_wrapper,
-        &reqwest::Client::new(),
-        &crate::ewds_handler::test_config(gateway.uri()),
+        &config.ewds_client(),
+        &config,
         primitives::ewds::dto::EwdsRequestEnvelope {
             request_id: "pending-book".into(),
             operation: primitives::ewds::EwdsOperation::OrdersQuery,

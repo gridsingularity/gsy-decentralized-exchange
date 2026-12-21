@@ -1530,17 +1530,17 @@ async fn subscriber_places_submissions_but_not_status_notifications_from_the_eve
     tokio::time::timeout(Duration::from_secs(10), async {
         loop {
             let requests = id_service.received_requests().await.unwrap();
-            let key = primitives::recovery::Credential::from_env().unwrap();
+            let service_key = primitives::recovery::ServiceKey::from_env().unwrap();
             if requests
                 .iter()
                 .filter(|r| r.url.path() == "/recovery")
                 .any(|r| {
-                    let p: primitives::recovery::Packet = r.body_json().unwrap();
-                    let cmd: primitives::recovery::Command = key.open(&p, None).unwrap();
-                    cmd.scope.starts_with("orders:")
-                        && cmd
+                    let packet = r.body_json().unwrap();
+                    let request = service_key.decrypt_request(&packet).unwrap();
+                    request.scope.starts_with("orders:")
+                        && request
                             .update
-                            .is_some_and(|u| u.expected > 0 && u.value.is_none())
+                            .is_some_and(|update| update.expected > 0 && update.value.is_none())
                 })
             {
                 break;

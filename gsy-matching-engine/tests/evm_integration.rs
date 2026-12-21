@@ -19,7 +19,7 @@ mod recovery;
 #[tokio::test]
 async fn pay_as_bid_retries_unavailable_book_without_waiting_for_new_blocks() {
     use gsy_matching_engine::{algorithms::PayAsClearPricing, connectors::evm_subscribe};
-    use primitives::{matching::ClearingSchedule, MatchingAlgorithm};
+    use primitives::matching::ClearingSchedule;
     use tokio::time::Duration;
     use wiremock::{
         matchers::{method, path},
@@ -49,11 +49,11 @@ async fn pay_as_bid_retries_unavailable_book_without_waiting_for_new_blocks() {
         anvil.ws_endpoint(),
         format!("{:x}", Address::zero()),
         format!("{:x}", anvil.keys()[0].to_bytes()),
-        MatchingAlgorithm::PayAsBid,
         PayAsClearPricing::default(),
         ClearingSchedule::default(),
     ));
-    tokio::time::sleep(Duration::from_secs(6)).await;
+    // The failed bucket must be retried before the next five-second discovery.
+    tokio::time::sleep(Duration::from_secs(3)).await;
     assert!(!matcher.is_finished());
     server.verify().await;
     matcher.abort();
@@ -120,20 +120,44 @@ async fn restart_catches_up_an_open_clearing_once_and_retires_closed_windows() {
         matching::{current_unix_time, ClearingSchedule},
         offchain_storage::{OffchainStorageClient, OffchainStorageTransport},
         recovery::Journal,
-        MatchingAlgorithm,
+        utils::epoch_to_rfc3339,
     };
     use serde_json::{json, Value};
     use tokio::time::{sleep, timeout, Duration};
     use wiremock::{
-        matchers::{method, path},
+        matchers::{method, path, query_param},
         Mock, MockServer, ResponseTemplate,
     };
     let node = Anvil::new().spawn();
     let server = MockServer::start().await;
     recovery::mount_journal(&server, "matcher", false).await;
+    let now = current_unix_time();
+    let open = "00000000-0000-4000-8000-000000000001";
+    let bid = "00000000-0000-4000-8000-000000000002";
+    let order = |market| json!({
+        "orderId": uuid::Uuid::new_v4().to_string(), "marketId": market,
+        "orderType": "bid", "orderStatus": "submitted", "createdBy": "alice",
+        "quantity": 1.0, "priceLimit": 10.0, "timeSlot": epoch_to_rfc3339(now + 300),
+        "creationTime": epoch_to_rfc3339(now - 300)
+    });
     Mock::given(method("GET"))
         .and(path("/orders"))
-        .respond_with(ResponseTemplate::new(200).set_body_json(json!([])))
+        .respond_with(ResponseTemplate::new(200).set_body_json([order(open), order(bid)]))
+        .mount(&server)
+        .await;
+    // Only the pay-as-clear window is restored. Rediscover pay-as-bid on each start.
+    Mock::given(method("GET"))
+        .and(path("/market"))
+        .and(query_param("market_id", bid))
+        .respond_with(ResponseTemplate::new(200).set_body_json(json!({
+            "marketId": bid, "communityId": "community", "marketType": "flex",
+            "matchingAlgorithm": "pay_as_bid", "openingTime": epoch_to_rfc3339(now - 300),
+            "closingTime": epoch_to_rfc3339(now + 300),
+            "deliveryStartTime": epoch_to_rfc3339(now + 300),
+            "deliveryEndTime": epoch_to_rfc3339(now + 1200),
+            "createdAt": epoch_to_rfc3339(now - 300)
+        })))
+        .expect(2)
         .mount(&server)
         .await;
     let contract = Address::zero();
@@ -151,14 +175,16 @@ async fn restart_catches_up_an_open_clearing_once_and_retires_closed_windows() {
         ),
     )
     .unwrap();
-    let now = current_unix_time();
-    let window =
-        |close| json!({"opening_time":now-300,"closing_time":close,"checked_until":now-300});
+    // The only clearing fell during the disconnect, five seconds before restart.
+    let window = |close| json!({
+        "matching_algorithm": "pay_as_clear", "opening_time": now - 300,
+        "closing_time": close, "checked_until": now - 300
+    });
     journal
         .write(
             0,
             Some(
-                &json!({"markets":{"open":window(now+300),"closed":window(now-50)},"pending":null}),
+                &json!({"markets":{(open):window(now+55),"closed":window(now-50)},"pending":null}),
             ),
         )
         .await
@@ -169,11 +195,10 @@ async fn restart_catches_up_an_open_clearing_once_and_retires_closed_windows() {
             node.ws_endpoint(),
             format!("{contract:x}"),
             format!("{:x}", node.keys()[0].to_bytes()),
-            MatchingAlgorithm::PayAsClear,
             PayAsClearPricing::default(),
             ClearingSchedule {
-                clearings_per_market: 4,
-                final_clearing_lead_seconds: 20,
+                clearings_per_market: 1,
+                final_clearing_lead_seconds: 60,
             },
         ))
     };
@@ -183,7 +208,8 @@ async fn restart_catches_up_an_open_clearing_once_and_retires_closed_windows() {
             let (revision, state) = journal.read::<Value>().await.unwrap();
             let windows = &state.unwrap()["markets"];
             if windows.get("closed").is_none()
-                && windows["open"]["checked_until"].as_u64().unwrap() >= now
+                && windows.get(bid).is_none()
+                && windows[open]["checked_until"].as_u64().unwrap() >= now
             {
                 break revision;
             }
@@ -515,8 +541,8 @@ async fn test_submit_matches_sends_matches_to_trade_matching_contract() {
     recovery::mount_journal(&server, "matcher", true).await;
     let address = format!("{contract_address:?}");
     let key = format!("{:x}", anvil.keys()[0].to_bytes());
-    let connect = || {
-        MatchSubmitter::connect(
+    let init = || {
+        MatchSubmitter::init(
             client.provider().clone(),
             &address,
             &key,
@@ -528,7 +554,7 @@ async fn test_submit_matches_sends_matches_to_trade_matching_contract() {
             ),
         )
     };
-    let mut initial = connect().await.unwrap();
+    let mut initial = init().await.unwrap();
     let nonce_before = client
         .get_transaction_count(client.address(), None)
         .await
@@ -538,9 +564,9 @@ async fn test_submit_matches_sends_matches_to_trade_matching_contract() {
         .await
         .is_err());
     // First restart mines the stored transaction, then loses the checkpoint.
-    assert!(connect().await.is_err());
+    assert!(init().await.is_err());
     // Second restart observes the same receipt without signing another transaction.
-    connect().await.unwrap();
+    init().await.unwrap();
     assert_eq!(
         client
             .get_transaction_count(client.address(), None)
