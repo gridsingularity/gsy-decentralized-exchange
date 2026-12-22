@@ -46,15 +46,15 @@ export async function createOpenMarket(
   overrides: any = {},
 ) {
   const latest = (await ethers.provider.getBlock("latest"))!.timestamp;
-  await controller.createMarkets([
-    newMarket(marketId, {
-      openingTime: latest,
-      closingTime: latest + OPEN_MARKET_DURATION,
-      deliveryStartTime: latest + OPEN_MARKET_DURATION,
-      deliveryEndTime: latest + OPEN_MARKET_DURATION + 900,
-      ...overrides,
-    }),
-  ]);
+  const market = newMarket(marketId, {
+    openingTime: latest,
+    closingTime: latest + OPEN_MARKET_DURATION,
+    deliveryStartTime: latest + OPEN_MARKET_DURATION,
+    deliveryEndTime: latest + OPEN_MARKET_DURATION + 900,
+    ...overrides,
+  });
+  await controller.createMarkets([market]);
+  return market;
 }
 
 export async function getProxyAdminAddress(proxyAddress: string) {

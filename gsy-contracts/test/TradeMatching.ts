@@ -53,10 +53,13 @@ describe("TradeMatching", function () {
     const buyerActorId = bytes16Id("actor:buyer");
     const sellerActorId = bytes16Id("actor:seller");
     const marketId = bytes16Id("market-1");
-    await createOpenMarket(controller, marketId);
+    const market = await createOpenMarket(controller, marketId);
     // A second, pay-as-clear market for the uniform pricing checks.
     const pacMarketId = bytes16Id("market-pac");
     await createOpenMarket(controller, pacMarketId, {
+      communityId: bytes16Id("community-pac"),
+      deliveryStartTime: market.deliveryStartTime,
+      deliveryEndTime: market.deliveryEndTime,
       matchingAlgorithm: MATCHING_ALGORITHM_PAY_AS_CLEAR,
     });
 
@@ -68,7 +71,7 @@ describe("TradeMatching", function () {
       orderId: bytes16Id("bid-1"),
       createdBy: buyerActorId,
       marketId: marketId,
-      timeSlot: 1000,
+      timeSlot: market.deliveryStartTime,
       creationTime: 900,
       energy: 100,
       energyRate: 50,
@@ -83,7 +86,7 @@ describe("TradeMatching", function () {
       orderId: bytes16Id("offer-1"),
       createdBy: sellerActorId,
       marketId: marketId,
-      timeSlot: 1000,
+      timeSlot: market.deliveryStartTime,
       creationTime: 900,
       energy: 100,
       energyRate: 40,

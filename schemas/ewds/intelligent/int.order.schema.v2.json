@@ -40,7 +40,7 @@
       "default": "submitted"
     },
     "timeSlot": {
-      "description": "Target delivery timeslot. IRI: int:timeSlot. RFC 3339 with timezone.",
+      "description": "Must equal the market's delivery start. IRI: int:timeSlot. RFC 3339 with timezone, at whole-second precision.",
       "type": "string",
       "format": "date-time"
     },

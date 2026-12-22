@@ -70,6 +70,7 @@ contract OrderRegistry is Initializable, AccessControlUpgradeable {
     event OrderStatusUpdated(bytes16 indexed orderId, OrderStatus status);
 
     error MarketClosed();
+    error DeliverySlotMismatch();
     error Unauthorized();
     error InvalidOrderParams();
     error OrderNotOpen();
@@ -104,12 +105,18 @@ contract OrderRegistry is Initializable, AccessControlUpgradeable {
             revert InvalidOrderParams();
         }
 
-        if (!marketController.isMarketOpen(params.marketId)) {
+        (bool isOpen, uint64 deliveryStartTime) = marketController
+            .getMarketTradingInfo(params.marketId);
+        if (!isOpen) {
             revert MarketClosed();
         }
 
         if (!hasRole(COMMUNITY_CLIENT_ROLE, msg.sender)) {
             revert Unauthorized();
+        }
+
+        if (params.timeSlot != deliveryStartTime) {
+            revert DeliverySlotMismatch();
         }
 
         // Unranked owner pseudonyms arrive sorted, so validation is linear.
