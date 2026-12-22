@@ -142,9 +142,6 @@ contract MarketController is Initializable, AccessControlUpgradeable {
     }
 
     /**
-     * @notice Check if a market is open for trading at the current block time.
-     */
-    /**
      * @notice Matching algorithm recorded for a market.
      * @dev A missing market reports the default, `PayAsBid`.
      */
@@ -154,7 +151,15 @@ contract MarketController is Initializable, AccessControlUpgradeable {
         return _markets[marketId].matchingAlgorithm;
     }
 
-    function isMarketOpen(bytes16 marketId) external view returns (bool) {
+    /// @notice Trading status and delivery start for order placement.
+    function getMarketTradingInfo(
+        bytes16 marketId
+    ) external view returns (bool isOpen, uint64 deliveryStartTime) {
+        return (isMarketOpen(marketId), _markets[marketId].deliveryStartTime);
+    }
+
+    /// @notice Check if a market is open for trading at the current block time.
+    function isMarketOpen(bytes16 marketId) public view returns (bool) {
         Market storage market = _markets[marketId];
         return
             market.createdAt != 0 &&

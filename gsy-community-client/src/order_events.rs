@@ -330,6 +330,13 @@ impl OrderEventHandler {
                 params.push((submission, Err(reason)));
                 continue;
             }
+            // Check the original timestamp: BSON truncates to milliseconds and the EVM to seconds.
+            if chrono::DateTime::parse_from_rfc3339(&submission.time_slot)?
+                .timestamp_subsec_nanos() != 0
+            {
+                params.push((submission, Err(DELIVERY_SLOT_MISMATCH.to_string())));
+                continue;
+            }
             let order_id = order.order_id.clone();
             order.created_by = derive_onchain_id(&order.created_by);
             for partner in order
@@ -760,6 +767,7 @@ impl OrderRegistryClient {
 
 /// `OrderRegistry.OrderStatus.None`: no order with this ID exists.
 const ORDER_STATUS_NONE: u8 = 0;
+const DELIVERY_SLOT_MISMATCH: &str = "DeliverySlotMismatch";
 
 fn classify_contract_error(error: ContractError<OrderRegistrySigner>) -> PlaceOrderError {
     if !error.is_revert() {
@@ -767,6 +775,9 @@ fn classify_contract_error(error: ContractError<OrderRegistrySigner>) -> PlaceOr
     }
     let reason = match error.decode_contract_revert::<OrderRegistryContractErrors>() {
         Some(OrderRegistryContractErrors::MarketClosed(_)) => "MarketClosed".to_string(),
+        Some(OrderRegistryContractErrors::DeliverySlotMismatch(_)) => {
+            DELIVERY_SLOT_MISMATCH.to_string()
+        }
         Some(OrderRegistryContractErrors::Unauthorized(_)) => {
             error!("Community client is not authorized to submit orders: COMMUNITY_CLIENT_ROLE is missing or revoked");
             "service_unauthorized: the community client is not authorized; resubmit later".to_string()
