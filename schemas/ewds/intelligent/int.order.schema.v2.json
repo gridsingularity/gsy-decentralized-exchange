@@ -45,7 +45,7 @@
       "format": "date-time"
     },
     "quantity": {
-      "description": "Energy quantity in kWh. IRI: int:quantity. Unit: kWh. Must be > 0.",
+      "description": "Positive energy quantity in kWh. IRI: int:quantity. For placement it must round to at least one on-chain unit (0.0001 kWh).",
       "type": "number",
       "exclusiveMinimum": 0
     },

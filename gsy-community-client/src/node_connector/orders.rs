@@ -35,6 +35,17 @@ pub type EvmOrderParamsTuple = (
     u64,
 );
 
+/// Check the quantity actually sent to the registry after scaling to whole units.
+pub(crate) fn validate_order_quantity(
+    order: EvmOrderParamsTuple,
+) -> Result<EvmOrderParamsTuple, String> {
+    let (_, _, _, _, _, energy, ..) = order;
+    if energy == 0 {
+        return Err("quantity_below_precision".to_string());
+    }
+    Ok(order)
+}
+
 pub async fn publish_orders(
     evm_node_url: String,
     forecasts: Vec<ForecastSchema>,
@@ -228,21 +239,26 @@ pub async fn create_input_orders(
             warn!("No owner mapping for facility_id={}", forecast.facility_id);
             continue;
         };
-        if let Some(reason) = result.reason {
-            let reason = format!(
+        let order = if let Some(reason) = result.reason {
+            Err(format!(
                 "Facility {} cannot participate in market {}: {}",
                 forecast.facility_id, market.market_id, reason.as_str()
-            );
-            warn!("{}", reason);
-            rejected.push((forecast, owner_id.clone(), reason));
+            ))
         } else {
-            input_orders.push(build_order_param(
+            validate_order_quantity(build_order_param(
                 &forecast,
                 owner_id,
                 &market,
                 now,
                 forecast.energy_kwh > 0.0,
-            )?);
+            )?)
+        };
+        match order {
+            Ok(order) => input_orders.push(order),
+            Err(reason) => {
+                warn!(facility_id = %forecast.facility_id, "{}", reason);
+                rejected.push((forecast, owner_id.clone(), reason));
+            }
         }
     }
 

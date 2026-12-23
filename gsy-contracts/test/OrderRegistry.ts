@@ -116,6 +116,16 @@ describe("OrderRegistry", function () {
   });
 
   for (const isBid of [true, false]) {
+    it(`Should reject a zero-energy ${isBid ? "bid" : "offer"} but accept one unit at zero price`, async function () {
+      const { registry, communityClient, baseOrder } = await loadFixture(deployRegistryFixture);
+      const client = registry.connect(communityClient);
+      const order = { ...baseOrder, isBid, energyRate: 0 };
+      await expect(client.placeOrder({ ...order, energy: 0 }))
+        .to.be.revertedWithCustomError(registry, "InvalidOrderParams");
+      expect(await registry.getStatus(order.orderId)).to.equal(0);
+      await expect(client.placeOrder({ ...order, energy: 1 })).to.emit(registry, "OrderPlaced");
+    });
+
     it(`Should require the exact market delivery start for each ${isBid ? "bid" : "offer"}`, async function () {
       const { registry, communityClient, baseOrder } = await loadFixture(deployRegistryFixture);
       const order = { ...baseOrder, isBid };

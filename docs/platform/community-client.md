@@ -28,6 +28,8 @@ For each forecast:
 - Positive `energy_kwh` -> publish bid.
 - Negative `energy_kwh` -> publish offer.
 - Zero energy -> no order and no eligibility query for that forecast.
+- A nonzero forecast that converts to zero on-chain units is rejected with
+  `quantity_below_precision` rather than submitted.
 
 Before submission, the client validates all non-zero forecasts' facility/market
 pairs through HTTP `/facilities/validate` or EWDS `facilities.validate`.
@@ -44,8 +46,7 @@ created. A forecast without a facility-to-owner mapping is only logged and skipp
 because no owner identity is available for its notification.
 HTTP-only runs do not require a gateway. Topology/validation errors
 propagate before any order is sent, allowing the caller to retry. All eligible
-orders are prepared before rejection notifications are published. The existing
-forecast quantity/rate calculations and transaction submission loop are unchanged.
+orders are prepared before rejection notifications are published.
 
 Order payload includes:
 
