@@ -11,7 +11,7 @@ const RECONNECT_DELAY: Duration = Duration::from_secs(2);
 abigen!(
     GsyContracts,
     r#"[
-        event OrderPlaced(bytes16 indexed orderId, bytes16 indexed createdBy, bytes16 indexed marketId, uint64 timeSlot, uint64 creationTime, uint64 energy, uint64 energyRate, uint8 energySourcePreference, uint8 energyType, bool isBid, bytes16 preferredTradingPartner, uint64 preferredEnergyRate)
+        event OrderPlaced(bytes16 indexed orderId, bytes16 indexed createdBy, bytes16 indexed marketId, uint64 timeSlot, uint64 creationTime, uint64 energy, uint64 energyRate, uint8 energySourceMask, uint8 energyType, bool isBid, bytes16[] preferredTradingPartners, uint64 preferredEnergyRate)
         event OrderCancelled(bytes16 indexed orderId)
         event OrderStatusUpdated(bytes16 indexed orderId, uint8 status)
         event TradeMatched(bytes16 indexed tradeId, bytes16 indexed bidId, bytes16 indexed offerId, bytes16 buyerId, bytes16 sellerId, bytes16 marketId, uint64 timeSlot, bytes16 residualBidId, bytes16 residualOfferId, uint256 energy, uint256 price)
@@ -63,7 +63,9 @@ impl ChainEvent {
         let timestamp = self.block_timestamp;
         match self.decode()? {
             GsyContractsEvents::OrderPlacedFilter(event) => {
-                handler.handle_order_placed(event, timestamp).await
+                let meta = self.metadata()?;
+                let position = (meta.block_number.as_u64(), meta.log_index.as_u64());
+                handler.handle_order_placed(event, timestamp, position).await
             }
             GsyContractsEvents::OrderCancelledFilter(event) => {
                 handler.handle_order_cancelled(event, timestamp).await
@@ -119,6 +121,7 @@ pub trait GsyEventHandler: Send + Sync + 'static {
         &self,
         event: OrderPlacedFilter,
         block_timestamp: u64,
+        position: (u64, u64),
     ) -> Result<()>;
     async fn handle_order_cancelled(
         &self,

@@ -127,9 +127,10 @@ Purpose:
 - Views: `getMarketIds(MarketKey[])`, where `MarketKey` contains `bytes16 communityId`,
   `uint8 marketType` and `uint64 deliveryStartTime`, returns existing chain IDs or
   zero for absent tuples in request order. The orchestrator queries up to 500
-  keys per call. `marketsExist(bytes16[])` remains available for known IDs,
-  `isMarketOpen(bytes16)` is used by `OrderRegistry`, and
-  `getMatchingAlgorithm(bytes16)` is used by `TradeMatching` to decide whether
+  keys per call. `marketsExist(bytes16[])` remains available for known IDs.
+  `OrderRegistry` uses `getMarketTradingInfo(bytes16)` for placement and
+  `isMarketOpen(bytes16)` for expiry.
+  `TradeMatching` uses `getMatchingAlgorithm(bytes16)` to decide whether
   a match batch must be uniformly priced (a missing market reports `PayAsBid`).
   The full record is read from `NewMarketCreated` or from
   off-chain storage; there is no record getter.
@@ -142,7 +143,9 @@ Purpose:
 Purpose:
 
 - Records order lifecycle commitments keyed by Intelligent Order UUID.
-- Validates market openness before order acceptance.
+- Rejects zero `energy` with `InvalidOrderParams`. A zero `energyRate` is allowed.
+- Requires an open market and an order `timeSlot` equal to its `deliveryStartTime`.
+  A different slot reverts with `DeliverySlotMismatch`.
 - Requires `COMMUNITY_CLIENT_ROLE` for placement and cancellation. The admin can
   grant/revoke the role for multiple service wallets; actor registration or proxy
   delegation alone does not authorize either action.
@@ -208,7 +211,7 @@ No historical records or verdicts are fabricated/backfilled automatically.
 
 `OrderRegistry.OrderParams` is the single Solidity order definition used by
 `placeOrder`, `getOrder`, and both orders in `TradeMatching.Match`. It includes
-`isBid`, `preferredTradingPartner` and `preferredEnergyRate` alongside the
+`isBid`, `energySourceMask`, `preferredTradingPartners` and `preferredEnergyRate` alongside the
 identity, energy, and timing fields. There is no separate
 `TradeMatching.OrderData` definition.
 
@@ -254,8 +257,9 @@ Deployment script assigns:
 - Submitted order data matches the canonical `OrderRegistry` data.
 - `Standard`: normal price limits hold (`bid >= clearing price >= offer`),
   even when an order contains partner preferences.
-- `Preferred`: at least one partner is specified; every specified partner
-  equals the opposite order's `createdBy`. Effective price limits hold
+- `Preferred`: each nonempty list of owners must include the counterparty's
+  `createdBy`. If the bid names sources, the offer's single source must be in
+  the bid's mask. At least one of these criteria must be present. Effective price limits hold
   (`effective offer <= clearing price <= effective bid`). An effective rate is
   `preferredEnergyRate` when non-zero, otherwise `energyRate`. Normal price
   limits do not apply to this match type.

@@ -274,9 +274,10 @@ There is no reindexing tool. See the
 - The listener creates `Matched` trades when the match is included in a block
   indexed by the listener (no confirmation depth).
   `DeliveryVerified` advances penalty-free trades to `Executed`;
-  `PenaltyRecorded` sets terminal `Penalized`, which verification does not replace.
-  `Settled` means the trade has been processed in the Settlement market.
-  This transition is not yet implemented. Trades cannot be `Rejected`.
+  `PenaltyRecorded` sets `Penalized`, which verification does not replace.
+  `Adjusted` means all trade adjustments were recorded; `Settled` means the trade
+  was processed in the Settlement market. Neither transition is implemented yet.
+  Trades cannot be `Rejected`.
   This lifecycle targets fresh deployments; no data migration is provided.
 - Existing `POST /trades` and `/trades-normalized` endpoints retain insert-only
   import behavior. They do not update orders or publish lifecycle notifications;
@@ -305,11 +306,10 @@ There is no reindexing tool. See the
   EWDS `invalid_request`. Storage read failures return HTTP 500 or EWDS
   `STORAGE_UNAVAILABLE`, never a partial list. A malformed stored document blocks
   queries that select it until corrected; the error is logged with query context.
-- The preferred trading partner of a bid or an offer is stored in its
-  requirements (`requirements.trading_partner_id`) as the original off-chain
-  partner owner ID; attributes carry no partner.
-  The community client checks the partner is a registered owner with a facility
-  and derives its keyed hash locally before contract submission. Partner market
+- Each bid or offer stores its preferred owners in
+  `requirements.trading_partner_ids` as original off-chain identities. The
+  community client checks every owner has a registered facility and derives
+  all partner hashes locally before contract submission. Partner market
   eligibility is unchanged. Topology ingestion registers the mappings; the
   event indexer uses the ID mapping collection to recover the
   owner IDs. The matcher compares those exact off-chain identities and derives

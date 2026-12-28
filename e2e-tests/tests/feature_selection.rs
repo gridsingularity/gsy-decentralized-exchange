@@ -50,7 +50,12 @@ fn the_default_run_covers_every_algorithm_and_the_shared_policy_once() {
         .collect::<Vec<_>>();
     assert_eq!(policies.len(), 1);
     // Every case runs once per algorithm.
-    assert_eq!(policies[0].scenarios.len(), 18);
+    let scenarios = &policies[0].scenarios;
+    assert_eq!(scenarios.len(), 20);
+    for algorithm in ["pay_as_bid", "pay_as_clear"] {
+        let fifo = format!("FIFO wins over a cheaper offer and preference list order ({algorithm})");
+        assert_eq!(scenarios.iter().filter(|s| s.name == fifo).count(), 1);
+    }
 }
 
 #[test]

@@ -1,5 +1,5 @@
 use crate::node_connector::orders::{
-    EvmOrderParamsTuple, OrderRegistryContract, OrderRegistryContractErrors,
+    validate_order_quantity, EvmOrderParamsTuple, OrderRegistryContract, OrderRegistryContractErrors,
 };
 use crate::time_utils::get_current_timestamp_in_secs;
 use anyhow::{anyhow, bail, Context, Error, Result};
@@ -330,12 +330,17 @@ impl OrderEventHandler {
                 params.push((submission, Err(reason)));
                 continue;
             }
+            // Check the original timestamp: BSON truncates to milliseconds and the EVM to seconds.
+            if chrono::DateTime::parse_from_rfc3339(&submission.time_slot)?
+                .timestamp_subsec_nanos() != 0
+            {
+                params.push((submission, Err(DELIVERY_SLOT_MISMATCH.to_string())));
+                continue;
+            }
             let order_id = order.order_id.clone();
             order.created_by = derive_onchain_id(&order.created_by);
-            if let Some(partner) = order
-                .requirements
-                .as_mut()
-                .and_then(|r| r.trading_partner_id.as_mut())
+            for partner in order
+                .requirements.iter_mut().flat_map(|r| &mut r.trading_partner_ids)
             {
                 *partner = derive_onchain_id(partner);
             }
@@ -343,7 +348,7 @@ impl OrderEventHandler {
                 .map_err(invalid_event)
                 .with_context(|| format!("invalid order {} at index {}", order_id, index))?;
             // Keep the submitted IDs so a rejection can echo the original order to FOS.
-            params.push((submission, Ok(order)));
+            params.push((submission, validate_order_quantity(order)));
         }
 
         // Place eligible copies first so duplicate IDs cannot be rejected then submitted.
@@ -518,10 +523,7 @@ impl OrderEventHandler {
             .filter_map(|(index, submission, order)| {
                 match owner_facilities.get(&order.created_by) {
                     Some(facility_id) => {
-                        if let Some(partner) = order
-                            .requirements
-                            .as_ref()
-                            .and_then(|r| r.trading_partner_id.as_ref())
+                        for partner in order.requirements.iter().flat_map(|r| &r.trading_partner_ids)
                         {
                             if !owner_facilities.contains_key(partner) {
                                 let reason = format!(
@@ -555,7 +557,7 @@ impl OrderEventHandler {
         loop {
             let result = match self.order_registry.is_placed(params.0).await {
                 Ok(true) => return Placement::AlreadyPlaced,
-                Ok(false) => self.order_registry.place_order(params).await,
+                Ok(false) => self.order_registry.place_order(params.clone()).await,
                 Err(error) => Err(error),
             };
             match result {
@@ -733,6 +735,7 @@ impl OrderRegistryClient {
             .get_transaction_count(client.address(), Some(BlockNumber::Pending.into()))
             .await
             .map_err(|e| PlaceOrderError::Transport(e.into()))?;
+        let order_id = params.0;
         let call = self.contract.place_order(params).nonce(nonce);
         let pending_tx = call.send().await.map_err(classify_contract_error)?;
         let tx_hash = pending_tx.tx_hash();
@@ -746,7 +749,7 @@ impl OrderRegistryClient {
             Some(1) => Ok(tx_hash),
             Some(0) => {
                 // A retry can race with the original transaction's confirmation.
-                let reason = if self.is_placed(params.0).await? {
+                let reason = if self.is_placed(order_id).await? {
                     ORDER_ALREADY_EXISTS.to_string()
                 } else {
                     format!("placeOrder tx {:?} reverted", tx_hash)
@@ -764,6 +767,7 @@ impl OrderRegistryClient {
 
 /// `OrderRegistry.OrderStatus.None`: no order with this ID exists.
 const ORDER_STATUS_NONE: u8 = 0;
+const DELIVERY_SLOT_MISMATCH: &str = "DeliverySlotMismatch";
 
 fn classify_contract_error(error: ContractError<OrderRegistrySigner>) -> PlaceOrderError {
     if !error.is_revert() {
@@ -771,6 +775,9 @@ fn classify_contract_error(error: ContractError<OrderRegistrySigner>) -> PlaceOr
     }
     let reason = match error.decode_contract_revert::<OrderRegistryContractErrors>() {
         Some(OrderRegistryContractErrors::MarketClosed(_)) => "MarketClosed".to_string(),
+        Some(OrderRegistryContractErrors::DeliverySlotMismatch(_)) => {
+            DELIVERY_SLOT_MISMATCH.to_string()
+        }
         Some(OrderRegistryContractErrors::Unauthorized(_)) => {
             error!("Community client is not authorized to submit orders: COMMUNITY_CLIENT_ROLE is missing or revoked");
             "service_unauthorized: the community client is not authorized; resubmit later".to_string()
@@ -811,10 +818,10 @@ pub fn order_params(order: &DbOrderSchema) -> Result<EvmOrderParamsTuple> {
         datetime_to_epoch(&order.creation_time)?,
         (order.energy_kWh * NODE_FLOAT_SCALING_FACTOR).round() as u64,
         (order.energy_rate * NODE_FLOAT_SCALING_FACTOR).round() as u64,
-        metadata.energy_source_preference,
+        metadata.energy_source_mask,
         metadata.energy_type,
         matches!(order.order_type, OrderEnum::Bid),
-        metadata.preferred_trading_partner,
+        metadata.preferred_trading_partners,
         metadata.preferred_energy_rate,
     ))
 }
@@ -822,12 +829,8 @@ pub fn order_params(order: &DbOrderSchema) -> Result<EvmOrderParamsTuple> {
 /// The field rules an order from EWDS has to meet before it is placed.
 pub fn validate_order(mut order: DbOrderSchema) -> Result<DbOrderSchema> {
     order.created_by = validate_offchain_actor_id(&order.created_by).context("Invalid createdBy")?;
-    if let Some(partner) = order
-        .requirements
-        .as_mut()
-        .and_then(|requirements| requirements.trading_partner_id.as_mut())
-    {
-        *partner = validate_offchain_actor_id(partner).context("Invalid preferredTradingPartner")?;
+    if let Some(req) = &order.requirements {
+        req.validate()?;
     }
     order.order_id = normalize_uuid(&order.order_id).context("Invalid orderId")?;
     order.market_id = normalize_uuid(&order.market_id).context("Invalid marketId")?;

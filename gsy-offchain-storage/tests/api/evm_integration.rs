@@ -23,7 +23,7 @@ use tempfile::TempDir;
 abigen!(
     MockEmitter,
     r#"[
-        event OrderPlaced(bytes16 indexed orderId, bytes16 indexed createdBy, bytes16 indexed marketId, uint64 timeSlot, uint64 creationTime, uint64 energy, uint64 energyRate, uint8 energySourcePreference, uint8 energyType, bool isBid, bytes16 preferredTradingPartner, uint64 preferredEnergyRate)
+        event OrderPlaced(bytes16 indexed orderId, bytes16 indexed createdBy, bytes16 indexed marketId, uint64 timeSlot, uint64 creationTime, uint64 energy, uint64 energyRate, uint8 energySourceMask, uint8 energyType, bool isBid, bytes16[] preferredTradingPartners, uint64 preferredEnergyRate)
         function emitOrderPlaced(bytes16 orderId, bytes16 createdBy, uint64 energy, uint64 rate) external
         function emitNewMarket(bytes16 communityId, uint64 closingTime) external
     ]"#
@@ -279,13 +279,13 @@ async fn test_order_listener_rejects_unknown_partner_mapping() {
         creation_time: 900,
         energy: 10000,
         energy_rate: 5000,
-        energy_source_preference: 0,
+        energy_source_mask: 0,
         energy_type: 0,
         is_bid: true,
-        preferred_trading_partner: [0x11; 16],
+        preferred_trading_partners: vec![[0x11; 16]],
         preferred_energy_rate: 4000,
     };
-    let error = handler.handle_order_placed(event, 950).await.unwrap_err();
+    let error = handler.handle_order_placed(event, 950, (1, 0)).await.unwrap_err();
     assert!(error.to_string().contains("No actor mapping"));
     assert!(app
         .db_wrapper
@@ -339,9 +339,10 @@ async fn test_evm_order_listener_persists_to_db() {
             function emitNewMarket(bytes16 communityId, uint64 closingTime) external {
                 emit NewMarketCreated(bytes16(0x01010101010141018101010101010101), communityId, uint64(block.timestamp), closingTime, 1000, 1900, 0, 0, uint64(block.timestamp));
             }
-            event OrderPlaced(bytes16 indexed orderId, bytes16 indexed createdBy, bytes16 indexed marketId, uint64 timeSlot, uint64 creationTime, uint64 energy, uint64 energyRate, uint8 energySourcePreference, uint8 energyType, bool isBid, bytes16 preferredTradingPartner, uint64 preferredEnergyRate);
+            event OrderPlaced(bytes16 indexed orderId, bytes16 indexed createdBy, bytes16 indexed marketId, uint64 timeSlot, uint64 creationTime, uint64 energy, uint64 energyRate, uint8 energySourceMask, uint8 energyType, bool isBid, bytes16[] preferredTradingPartners, uint64 preferredEnergyRate);
             function emitOrderPlaced(bytes16 orderId, bytes16 createdBy, uint64 energy, uint64 rate) external {
                 // Emit representative order metadata so indexing is verified end-to-end.
+                bytes16[] memory partners = new bytes16[](1); partners[0] = hex"11111111111111111111111111111111";
                 emit OrderPlaced(
                     orderId,
                     createdBy,
@@ -353,7 +354,7 @@ async fn test_evm_order_listener_persists_to_db() {
                     1,
                     2,
                     true,
-                    hex"11111111111111111111111111111111",
+                    partners,
                     110000
                 );
             }
@@ -525,15 +526,13 @@ async fn test_evm_order_listener_persists_to_db() {
                 order
                     .requirements
                     .as_ref()
-                    .and_then(|requirements| requirements.energy_type.clone()),
-                Some(EnergyType::Green)
+                    .map(|r| r.energy_sources.as_slice()).unwrap_or_default(), [EnergyType::Green]
             );
             assert_eq!(
                 order
                     .requirements
                     .as_ref()
-                    .and_then(|requirements| requirements.trading_partner_id.as_deref()),
-                Some("00112233-4455-6677-8899-aabbccddeeff")
+                    .map(|requirements| requirements.trading_partner_ids.as_slice()).unwrap_or_default(), ["00112233-4455-6677-8899-aabbccddeeff"]
             );
             assert_eq!(
                 order
@@ -597,10 +596,10 @@ fn placed_order(order_id: [u8; 16], is_bid: bool, energy: u64) -> OrderPlacedFil
         creation_time: 900,
         energy,
         energy_rate: 5000,
-        energy_source_preference: 0,
+        energy_source_mask: 0,
         energy_type: 0,
         is_bid,
-        preferred_trading_partner: [0; 16],
+        preferred_trading_partners: vec![],
         preferred_energy_rate: 0,
     }
 }
@@ -614,7 +613,7 @@ async fn order_placed_replaces_an_import_and_remains_replayable() {
     };
     let event = placed_order(crate::helpers::entity_bytes(0xab), true, 10000);
     handler
-        .handle_order_placed(event.clone(), 950)
+        .handle_order_placed(event.clone(), 950, (1, 0))
         .await
         .unwrap();
     let expected = app
@@ -649,7 +648,7 @@ async fn order_placed_replaces_an_import_and_remains_replayable() {
     );
     for _ in 0..2 {
         handler
-            .handle_order_placed(event.clone(), 950)
+            .handle_order_placed(event.clone(), 950, (1, 0))
             .await
             .unwrap();
         assert_eq!(
@@ -668,7 +667,7 @@ async fn cancellation_uses_block_time_and_preserves_order_metadata() {
         event_publisher: None,
     };
     handler
-        .handle_order_placed(placed_order(crate::helpers::entity_bytes(1), true, 10000), 950)
+        .handle_order_placed(placed_order(crate::helpers::entity_bytes(1), true, 10000), 950, (1, 0))
         .await
         .unwrap();
     let orders = app.db_wrapper.orders();
@@ -720,7 +719,7 @@ async fn market_closure_expires_only_submitted_orders_and_preserves_expiry_on_la
                     let order_id = crate::helpers::entity_bytes((index + offset + side + 1) as u8);
                     let mut event = placed_order(order_id, is_bid, 10000);
                     event.market_id = market;
-                    handler.handle_order_placed(event, 950).await.unwrap();
+                    handler.handle_order_placed(event, 950, (1, 0)).await.unwrap();
                     orders
                         .update_order_status_by_id(
                             &bytes16_to_uuid_string(order_id).into(),
@@ -797,6 +796,7 @@ async fn market_closure_expires_only_submitted_orders_and_preserves_expiry_on_la
                     ..placed_order(crate::helpers::entity_bytes(99), true, 10000)
                 },
                 closed_at + 3,
+                (1, 0),
             )
             .await
             .unwrap();
@@ -828,6 +828,7 @@ async fn match_indexes_fill_statuses_and_keeps_residuals_independent() {
                 .handle_order_placed(
                     placed_order(original, is_bid, if partial { 20000 } else { 10000 }),
                     950,
+                    (1, u64::from(is_bid)),
                 )
                 .await
                 .unwrap();
@@ -842,7 +843,7 @@ async fn match_indexes_fill_statuses_and_keeps_residuals_independent() {
             assert_eq!(submitted.creation_time, ts(900));
             if partial {
                 handler
-                    .handle_order_placed(placed_order(residual, is_bid, 10000), 980)
+                    .handle_order_placed(placed_order(residual, is_bid, 10000), 980, (2, u64::from(!is_bid)))
                     .await
                     .unwrap();
             }
@@ -874,7 +875,7 @@ async fn match_indexes_fill_statuses_and_keeps_residuals_independent() {
         let orders = app.db_wrapper.orders();
         let indexed = orders.get_all_orders().await.unwrap();
         let returned = reqwest::Client::new()
-            .get(format!("{}/orders", app.address))
+            .get(format!("{}/orders?chain_only=true", app.address))
             .send()
             .await
             .unwrap()
@@ -884,6 +885,12 @@ async fn match_indexes_fill_statuses_and_keeps_residuals_independent() {
             .await
             .unwrap();
 
+        if partial_bid && partial_offer {
+            // Residuals were placed bid-first, but their parents were placed offer-first.
+            let open: Vec<_> = returned.iter().filter(|o| o.order_status == "submitted")
+                .map(|o| o.order_id.as_str()).collect();
+            assert_eq!(open, [bytes16_to_uuid_string(sides[1].2), bytes16_to_uuid_string(sides[0].2)]);
+        }
         for (is_bid, original, residual, partial) in sides {
             let original_id = bytes16_to_uuid_string(original);
             let original_order = indexed
@@ -932,7 +939,7 @@ async fn match_indexes_fill_statuses_and_keeps_residuals_independent() {
 
             let counterpart = if is_bid { crate::helpers::entity_bytes(5) } else { crate::helpers::entity_bytes(6) };
             handler
-                .handle_order_placed(placed_order(counterpart, !is_bid, 10000), 990)
+                .handle_order_placed(placed_order(counterpart, !is_bid, 10000), 990, (1, 0))
                 .await
                 .unwrap();
             handler

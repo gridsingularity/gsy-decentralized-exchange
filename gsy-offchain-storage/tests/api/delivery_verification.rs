@@ -179,7 +179,7 @@ async fn delivery_verification_runs_through_real_contracts_engine_and_storage() 
             0u8,
             0u8,
             true,
-            [0u8; 16],
+            Vec::<[u8; 16]>::new(),
             0u64,
         );
         let offer = (
@@ -193,11 +193,11 @@ async fn delivery_verification_runs_through_real_contracts_engine_and_storage() 
             0u8,
             0u8,
             false,
-            [0u8; 16],
+            Vec::<[u8; 16]>::new(),
             0u64,
         );
-        send(&registry, "placeOrder", (bid,)).await?;
-        send(&registry, "placeOrder", (offer,)).await?;
+        send(&registry, "placeOrder", (bid.clone(),)).await?;
+        send(&registry, "placeOrder", (offer.clone(),)).await?;
         let matched = (
             crate::helpers::entity_bytes(index + 21),
             bid,
@@ -673,7 +673,7 @@ async fn delivery_verification_allocates_net_slot_penalties_without_recharging_c
                 0u8,
                 0u8,
                 true,
-                [0u8; 16],
+                Vec::<[u8; 16]>::new(),
                 0u64,
             );
             let offer = (
@@ -687,11 +687,11 @@ async fn delivery_verification_allocates_net_slot_penalties_without_recharging_c
                 0u8,
                 0u8,
                 false,
-                [0u8; 16],
+                Vec::<[u8; 16]>::new(),
                 0u64,
             );
-            send(&registry, "placeOrder", (bid,)).await?;
-            send(&registry, "placeOrder", (offer,)).await?;
+            send(&registry, "placeOrder", (bid.clone(),)).await?;
+            send(&registry, "placeOrder", (offer.clone(),)).await?;
             let matched = (
                 crate::helpers::entity_bytes(index + 21),
                 bid,

@@ -1029,13 +1029,12 @@ components:
 
     EnergyType:
       type: string
-      enum: [GREEN, PV, HYDRO, BIOMASS, BATTERY, NONE]
+      enum: [GREEN, PV, HYDRO, BIOMASS, BATTERY, GREY, NONE]
 
     EwdsOrderDto:
       description: |
         EWDS-side order DTO. Field names are camelCase on the wire.
-        Timestamps (`timeSlot`, `creationTime`, `updatedAt`) are Unix epoch
-        integers rather than ISO 8601 strings.
+        Timestamps are RFC 3339 strings.
       type: object
       required:
         - orderId
@@ -1056,8 +1055,11 @@ components:
         quantity: { type: number, format: double }
         priceLimit: { type: number, format: double }
         energySourcePreference:
-          $ref: "#/components/schemas/EnergyType"
-          nullable: true
+          type: array
+          uniqueItems: true
+          default: []
+          items: { type: string, enum: [GREEN, PV, HYDRO, BIOMASS, BATTERY, GREY] }
+          description: A bid can prefer any listed source; offers keep a single actual energyType.
         energyType:
           $ref: "#/components/schemas/EnergyType"
           nullable: true
@@ -1071,9 +1073,11 @@ components:
           type: string
           nullable: true
         preferredTradingPartner:
-          type: string
-          nullable: true
-          description: Optional registered off-chain preferred owner identity for bids and offers. Must be nonempty and unpadded; all actor IDs remain case-sensitive, including UUID-shaped strings.
+          type: array
+          uniqueItems: true
+          default: []
+          items: { type: string, minLength: 1 }
+          description: Unranked registered off-chain owner IDs; entries are unpadded and case-sensitive.
         preferredEnergyRate:
           type: number
           format: double
@@ -1143,8 +1147,9 @@ components:
         matched: the match is included in a block indexed by the listener (no confirmation depth).
         settled: the trade has been processed in the Settlement market; transition not yet implemented.
         executed: delivery verification completed without penalties.
-        penalized: a delivery penalty was recorded; this status is terminal.
-      enum: [matched, executed, settled, penalized]
+        penalized: a delivery penalty was recorded.
+        adjusted: all trade adjustments were recorded; transition not yet implemented.
+      enum: [matched, executed, settled, penalized, adjusted]
 
     MeasurementProfile:
       type: object

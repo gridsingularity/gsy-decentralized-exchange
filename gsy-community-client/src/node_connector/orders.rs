@@ -31,9 +31,20 @@ pub type EvmOrderParamsTuple = (
     u8,
     u8,
     bool,
-    [u8; 16],
+    Vec<[u8; 16]>,
     u64,
 );
+
+/// Check the quantity actually sent to the registry after scaling to whole units.
+pub(crate) fn validate_order_quantity(
+    order: EvmOrderParamsTuple,
+) -> Result<EvmOrderParamsTuple, String> {
+    let (_, _, _, _, _, energy, ..) = order;
+    if energy == 0 {
+        return Err("quantity_below_precision".to_string());
+    }
+    Ok(order)
+}
 
 pub async fn publish_orders(
     evm_node_url: String,
@@ -123,10 +134,10 @@ abigen!(
                         {"name": "creationTime", "type": "uint64"},
                         {"name": "energy", "type": "uint64"},
                         {"name": "energyRate", "type": "uint64"},
-                        {"name": "energySourcePreference", "type": "uint8"},
+                        {"name": "energySourceMask", "type": "uint8"},
                         {"name": "energyType", "type": "uint8"},
                         {"name": "isBid", "type": "bool"},
-                        {"name": "preferredTradingPartner", "type": "bytes16"},
+                        {"name": "preferredTradingPartners", "type": "bytes16[]"},
                         {"name": "preferredEnergyRate", "type": "uint64"}
                     ]
                 }
@@ -148,6 +159,7 @@ abigen!(
             "outputs": [{"name": "", "type": "bool"}]
         },
         {"type": "error", "name": "MarketClosed", "inputs": []},
+        {"type": "error", "name": "DeliverySlotMismatch", "inputs": []},
         {"type": "error", "name": "Unauthorized", "inputs": []},
         {"type": "error", "name": "InvalidOrderParams", "inputs": []},
         {"type": "error", "name": "OrderNotOpen", "inputs": []},
@@ -179,10 +191,10 @@ fn build_order_param(
         now,
         (forecast.energy_kwh.abs() * NODE_FLOAT_SCALING_FACTOR) as u64,
         (forecast.energy_kwh.abs() * rate_multiplier * NODE_FLOAT_SCALING_FACTOR) as u64,
-        metadata.energy_source_preference,
+        metadata.energy_source_mask,
         metadata.energy_type,
         is_bid,
-        metadata.preferred_trading_partner,
+        metadata.preferred_trading_partners,
         metadata.preferred_energy_rate,
     ))
 }
@@ -227,21 +239,26 @@ pub async fn create_input_orders(
             warn!("No owner mapping for facility_id={}", forecast.facility_id);
             continue;
         };
-        if let Some(reason) = result.reason {
-            let reason = format!(
+        let order = if let Some(reason) = result.reason {
+            Err(format!(
                 "Facility {} cannot participate in market {}: {}",
                 forecast.facility_id, market.market_id, reason.as_str()
-            );
-            warn!("{}", reason);
-            rejected.push((forecast, owner_id.clone(), reason));
+            ))
         } else {
-            input_orders.push(build_order_param(
+            validate_order_quantity(build_order_param(
                 &forecast,
                 owner_id,
                 &market,
                 now,
                 forecast.energy_kwh > 0.0,
-            )?);
+            )?)
+        };
+        match order {
+            Ok(order) => input_orders.push(order),
+            Err(reason) => {
+                warn!(facility_id = %forecast.facility_id, "{}", reason);
+                rejected.push((forecast, owner_id.clone(), reason));
+            }
         }
     }
 
@@ -264,11 +281,11 @@ pub async fn create_input_orders(
                 price_limit: forecast.energy_kwh.abs() * if is_bid { BID_RATE } else { OFFER_RATE },
                 created_by: owner_id,
                 creation_time: epoch_to_rfc3339(now),
-                energy_source_preference: None,
+                energy_source_preferences: vec![],
                 energy_type: None,
                 updated_at: None,
                 reject_reason: None,
-                preferred_trading_partner: None,
+                preferred_trading_partners: vec![],
                 preferred_energy_rate: None,
             };
             publish_rejection(&ewds, submission, reason).await;

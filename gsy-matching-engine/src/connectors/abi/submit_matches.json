@@ -73,7 +73,7 @@
                                     },
                                     {
                                         "internalType": "uint8",
-                                        "name": "energySourcePreference",
+                                        "name": "energySourceMask",
                                         "type": "uint8"
                                     },
                                     {
@@ -87,9 +87,9 @@
                                         "type": "bool"
                                     },
                                     {
-                                        "internalType": "bytes16",
-                                        "name": "preferredTradingPartner",
-                                        "type": "bytes16"
+                                        "internalType": "bytes16[]",
+                                        "name": "preferredTradingPartners",
+                                        "type": "bytes16[]"
                                     },
                                     {
                                         "internalType": "uint64",
@@ -140,7 +140,7 @@
                                     },
                                     {
                                         "internalType": "uint8",
-                                        "name": "energySourcePreference",
+                                        "name": "energySourceMask",
                                         "type": "uint8"
                                     },
                                     {
@@ -154,9 +154,9 @@
                                         "type": "bool"
                                     },
                                     {
-                                        "internalType": "bytes16",
-                                        "name": "preferredTradingPartner",
-                                        "type": "bytes16"
+                                        "internalType": "bytes16[]",
+                                        "name": "preferredTradingPartners",
+                                        "type": "bytes16[]"
                                     },
                                     {
                                         "internalType": "uint64",

@@ -26,7 +26,7 @@ fn match_book(
 ) -> (Vec<BidOfferMatch>, HashMap<String, DbOrderSchema>) {
     let (bids, offers) = orders
         .iter()
-        .map(|order| convert_db_order_to_canonical(order).unwrap())
+        .map(|order| convert_db_order_to_canonical(order, 0).unwrap())
         .partition(|order| order.order_type == OrderEnum::Bid);
     let mut book = MatchingData::new(orders[0].market_id.clone(), 100, bids, offers).unwrap();
     let matches = algorithm.match_orders(&mut book).unwrap();
@@ -41,21 +41,21 @@ fn match_book(
 fn preserves_offer_requirements_and_attributes_during_conversion() {
     let mut offer = db_order(1, OrderEnum::Offer, 6.0);
     offer.requirements = Some(DbRequirements {
-        trading_partner_id: Some("00000000-0000-0000-0000-000000000002".to_string()),
+        trading_partner_ids: vec!["00000000-0000-0000-0000-000000000002".to_string()],
         preferred_energy_rate: Some(12.5),
-        energy_type: Some(EnergyType::Green),
+        energy_sources: vec![EnergyType::Green],
     });
     offer.attributes = Some(DbAttributes {
         energy_type: EnergyType::Pv,
     });
 
-    let converted = convert_db_order_to_canonical(&offer).unwrap();
+    let converted = convert_db_order_to_canonical(&offer, 0).unwrap();
     assert_eq!(
         converted.requirements,
         Some(Requirements {
-            trading_partner_id: Some("00000000-0000-0000-0000-000000000002".to_string()),
+            trading_partner_ids: vec!["00000000-0000-0000-0000-000000000002".to_string()],
             preferred_energy_rate: Some((12.5 * NODE_FLOAT_SCALING_FACTOR).round() as u64),
-            energy_type: Some(EnergyType::Green),
+            energy_sources: vec![EnergyType::Green],
         })
     );
     assert_eq!(
@@ -65,8 +65,8 @@ fn preserves_offer_requirements_and_attributes_during_conversion() {
         })
     );
 
-    offer.requirements.as_mut().unwrap().trading_partner_id = Some(" padded-id".to_string());
-    assert!(convert_db_order_to_canonical(&offer).is_err());
+    offer.requirements.as_mut().unwrap().trading_partner_ids = vec![" padded-id".to_string()];
+    assert!(convert_db_order_to_canonical(&offer, 0).is_err());
 }
 
 #[test]
@@ -81,9 +81,9 @@ fn converted_offer_preferences_participate_in_both_matching_algorithms() {
             let mut bid = db_order(1, OrderEnum::Bid, 6.0);
             let mut offer = db_order(2, OrderEnum::Offer, 6.0);
             offer.requirements = Some(DbRequirements {
-                trading_partner_id: Some(bid.created_by.clone()),
+                trading_partner_ids: vec![bid.created_by.clone()],
                 preferred_energy_rate: Some(15.0),
-                energy_type: None,
+                energy_sources: vec![],
             });
             if case == "seller-only" {
                 // Normal prices do not cross; only the seller's preference can match.
@@ -91,9 +91,9 @@ fn converted_offer_preferences_participate_in_both_matching_algorithms() {
                 offer.energy_rate = 20.0;
             } else {
                 bid.requirements = Some(DbRequirements {
-                    trading_partner_id: Some(offer.created_by.clone()),
+                    trading_partner_ids: vec![offer.created_by.clone()],
                     preferred_energy_rate: Some(15.0),
-                    energy_type: None,
+                    energy_sources: vec![],
                 });
                 // Keep fallback unavailable so an invalid preference cannot pass as standard.
                 offer.energy_rate = 25.0;
@@ -102,8 +102,7 @@ fn converted_offer_preferences_participate_in_both_matching_algorithms() {
                     offer.energy_rate = 15.0;
                 }
                 if case == "conflicting-partner" {
-                    offer.requirements.as_mut().unwrap().trading_partner_id =
-                        Some(entity_id(3));
+                    offer.requirements.as_mut().unwrap().trading_partner_ids = vec![entity_id(3)];
                 } else if case == "different-rates" {
                     offer.requirements.as_mut().unwrap().preferred_energy_rate = Some(16.0);
                 }
@@ -145,11 +144,12 @@ fn encodes_chained_fills_from_original_orders_only() {
             if is_bid {
                 first.energy_rate = 15.0;
                 second.energy_rate = 15.0;
-                second.created_by = first.created_by.clone();
+                first.attributes = Some(DbAttributes { energy_type: EnergyType::Pv });
+                second.attributes = Some(DbAttributes { energy_type: EnergyType::Hydro });
                 parent.requirements = Some(DbRequirements {
-                    trading_partner_id: Some(first.created_by.clone()),
+                    trading_partner_ids: vec![first.created_by.clone(), second.created_by.clone()],
                     preferred_energy_rate: Some(15.0),
-                    energy_type: Some(EnergyType::Green),
+                    energy_sources: vec![EnergyType::Pv, EnergyType::Hydro],
                 });
             } else {
                 parent.attributes = Some(DbAttributes {
@@ -157,9 +157,9 @@ fn encodes_chained_fills_from_original_orders_only() {
                 });
                 for bid in [&mut first, &mut second] {
                     bid.requirements = Some(DbRequirements {
-                        trading_partner_id: Some(parent.created_by.clone()),
+                        trading_partner_ids: vec![parent.created_by.clone()],
                         preferred_energy_rate: Some(parent.energy_rate),
-                        energy_type: None,
+                        energy_sources: vec![],
                     });
                 }
             }
@@ -293,17 +293,17 @@ fn keeps_requirements_of_bids_and_offers() {
     for side in [OrderEnum::Bid, OrderEnum::Offer] {
         let mut order = db_order(1, side.clone(), 10.0);
         order.requirements = Some(DbRequirements {
-            trading_partner_id: Some(partner.clone()),
-            energy_type: None,
+            trading_partner_ids: vec![partner.clone()],
+            energy_sources: vec![],
             preferred_energy_rate: Some(12.0),
         });
 
-        let canonical = convert_db_order_to_canonical(&order).unwrap();
+        let canonical = convert_db_order_to_canonical(&order, 0).unwrap();
 
         let requirements = canonical
             .requirements
             .unwrap_or_else(|| panic!("{side:?} lost its requirements"));
-        assert_eq!(requirements.trading_partner_id, Some(partner.clone()));
+        assert_eq!(requirements.trading_partner_ids, [partner.clone()]);
         assert_eq!(
             requirements.preferred_energy_rate,
             Some((12.0 * NODE_FLOAT_SCALING_FACTOR) as u64)

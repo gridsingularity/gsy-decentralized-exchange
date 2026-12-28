@@ -182,8 +182,7 @@ an ambiguous gateway response. Publication is best effort and background sends
 can arrive out of order. Consumers should compare `occurredAt` and the lifecycle
 progression, not arrival order. The provisional progression is `matched` to
 `executed` or `penalized`; do not regress either verdict to `matched` on a late
-notification. `penalized` is terminal; no transition to `settled` is
-implemented yet.
+notification. The DEX does not yet emit transitions to `adjusted` or `settled`.
 
 Before publishing markets, orders or trades, storage reverse-resolves actor hashes
 directly from its DB mappings. Missing mappings retain the original chain events
@@ -382,7 +381,7 @@ From there the usual flow takes over: the off-chain storage indexes
 `trade.event` messages.
 
 `data` is a list of orders in the `EwdsOrderDto` form that `orders.query`
-returns (`int.order.event.v1.json`):
+returns (`int.order.event.v2.json`):
 
 ```json
 {
@@ -400,8 +399,8 @@ returns (`int.order.event.v1.json`):
       "priceLimit": 0.3,
       "createdBy": "owner-1",
       "creationTime": "2026-09-30T09:40:12Z",
-      "energySourcePreference": "GREEN",
-      "preferredTradingPartner": "owner-2",
+      "energySourcePreference": ["PV", "HYDRO"],
+      "preferredTradingPartner": ["owner-2", "owner-3"],
       "preferredEnergyRate": 0.25
     }
   ]
@@ -414,9 +413,9 @@ returns (`int.order.event.v1.json`):
 | `marketId` | The market's UUIDv4 ID, e.g. from `markets.query`. The contract still checks that the market is open. |
 | `createdBy` | The original off-chain owner ID. The subscriber resolves its facility and validates that facility's market participation before deriving the owner's keyed hash locally. It is not the facility ID or service wallet. This deployment guarantees one facility per owner. |
 | `orderStatus` | Must be `submitted`. |
-| `quantity` | Greater than 0, in kWh. |
+| `quantity` | Positive kWh. The client rejects an order with `quantity_below_precision` if rounding to the nearest 0.0001 kWh gives zero. Other orders in the batch can still be placed. |
 | `priceLimit` | 0 or more, in EUR/kWh. |
-| `preferredTradingPartner` | A registered off-chain owner with a facility, hashed locally for the contract. Partner market eligibility is not checked. Stored in requirements for both bids and offers. |
+| `preferredTradingPartner` | Unranked list of registered off-chain owners with facilities, hashed locally for the contract. Partner market eligibility is not checked. Stored in requirements for both bids and offers. |
 | `updatedAt`, `rejectReason` | Ignored. |
 
 Handling rules:
@@ -430,11 +429,14 @@ Handling rules:
   Eligible orders continue; no forward ID-service requests are needed.
 - Validation-service errors and incomplete/inconsistent responses fail the event
   without submission or rejection notifications and remain retryable.
+- `timeSlot` must equal the market's delivery start, not just fall within its
+  delivery window. The client rejects nonzero fractional seconds with
+  `DeliverySlotMismatch` rather than truncating them for the contract.
 - The orders are then sent one at a time. The community client waits for
   each mined receipt and requires status `1` before confirming placement:
   - An order whose ID is already on-chain (`getStatus`) is skipped.
-  - An order the contract would reject (`MarketClosed`, `Unauthorized`,
-    `InvalidOrderParams`, `OrderAlreadyExists`) is caught when the node
+  - An order the contract would reject (`MarketClosed`, `DeliverySlotMismatch`,
+    `Unauthorized`, `InvalidOrderParams`, `OrderAlreadyExists`) is caught when the node
     estimates gas. It is logged with `eventId`, `orderId` and the reason and
     not sent, and the remaining orders are still sent.
   - A revert that only happens in the mined transaction, e.g. because the
@@ -510,7 +512,7 @@ FOS must use its own consumer client ID, distinct from the community client.
 Both read the events channel, and consumers of one channel must not share a
 `clientId` (see [Polling](#polling)). Before enabling
 publication, update the configured order topic's schema to the expanded
-`int.order.event.v1.json`, which accepts both event types.
+`int.order.event.v2.json`, which accepts both event types.
 
 ### Query Payload Fields
 

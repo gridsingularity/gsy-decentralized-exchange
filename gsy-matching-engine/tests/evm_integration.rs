@@ -258,10 +258,10 @@ async fn test_submit_matches_sends_matches_to_trade_matching_contract() {
                 uint64 creationTime;
                 uint64 energy;
                 uint64 energyRate;
-                uint8 energySourcePreference;
+                uint8 energySourceMask;
                 uint8 energyType;
                 bool isBid;
-                bytes16 preferredTradingPartner;
+                bytes16[] preferredTradingPartners;
                 uint64 preferredEnergyRate;
             }
 
@@ -338,7 +338,7 @@ async fn test_submit_matches_sends_matches_to_trade_matching_contract() {
                         lastClearingPrice = first.clearingPrice;
                         lastBidCreatedBy = first.bid.createdBy;
                         lastOfferCreatedBy = first.offer.createdBy;
-                        lastBidPreferredTradingPartner = first.bid.preferredTradingPartner;
+                        lastBidPreferredTradingPartner = first.bid.preferredTradingPartners.length == 0 ? bytes16(0) : first.bid.preferredTradingPartners[0];
                         lastBidPreferredEnergyRate = first.bid.preferredEnergyRate;
 
                     }
@@ -422,8 +422,8 @@ async fn test_submit_matches_sends_matches_to_trade_matching_contract() {
         energy_rate: 50.0,
         created_by: bid_actor_id.clone(),
         requirements: Some(DbRequirements {
-            trading_partner_id: Some(ask_actor_id.clone()),
-            energy_type: Some(EnergyType::Green),
+            trading_partner_ids: vec![ask_actor_id.clone()],
+            energy_sources: vec![EnergyType::Green],
             preferred_energy_rate: Some(45.0),
         }),
         attributes: None,
@@ -451,7 +451,7 @@ async fn test_submit_matches_sends_matches_to_trade_matching_contract() {
         status: OrderStatus::Submitted,
         market_id: market_id.clone(),
         time_slot: 1000,
-        creation_time: 900,
+        book_position: 900,
         energy: (100.0 * NODE_FLOAT_SCALING_FACTOR) as u64,
         energy_rate: (50.0 * NODE_FLOAT_SCALING_FACTOR) as u64,
         created_by: bid_actor_id.clone(),
@@ -465,7 +465,7 @@ async fn test_submit_matches_sends_matches_to_trade_matching_contract() {
         status: OrderStatus::Submitted,
         market_id: market_id.clone(),
         time_slot: 1000,
-        creation_time: 900,
+        book_position: 900,
         energy: (80.0 * NODE_FLOAT_SCALING_FACTOR) as u64,
         energy_rate: (40.0 * NODE_FLOAT_SCALING_FACTOR) as u64,
         created_by: ask_actor_id.clone(),

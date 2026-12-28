@@ -31,6 +31,7 @@ contract OrderRegistry is Initializable, AccessControlUpgradeable {
     uint8 public constant ENERGY_TYPE_HYDRO = 3;
     uint8 public constant ENERGY_TYPE_BIOMASS = 4;
     uint8 public constant ENERGY_TYPE_BATTERY = 5;
+    uint8 public constant ENERGY_TYPE_GREY = 6;
 
     struct OrderParams {
         bytes16 orderId;
@@ -40,10 +41,10 @@ contract OrderRegistry is Initializable, AccessControlUpgradeable {
         uint64 creationTime;
         uint64 energy;
         uint64 energyRate;
-        uint8 energySourcePreference;
+        uint8 energySourceMask;
         uint8 energyType;
         bool isBid;
-        bytes16 preferredTradingPartner;
+        bytes16[] preferredTradingPartners;
         uint64 preferredEnergyRate;
     }
 
@@ -59,16 +60,17 @@ contract OrderRegistry is Initializable, AccessControlUpgradeable {
         uint64 creationTime,
         uint64 energy,
         uint64 energyRate,
-        uint8 energySourcePreference,
+        uint8 energySourceMask,
         uint8 energyType,
         bool isBid,
-        bytes16 preferredTradingPartner,
+        bytes16[] preferredTradingPartners,
         uint64 preferredEnergyRate
     );
     event OrderCancelled(bytes16 indexed orderId);
     event OrderStatusUpdated(bytes16 indexed orderId, OrderStatus status);
 
     error MarketClosed();
+    error DeliverySlotMismatch();
     error Unauthorized();
     error InvalidOrderParams();
     error OrderNotOpen();
@@ -97,13 +99,16 @@ contract OrderRegistry is Initializable, AccessControlUpgradeable {
             params.orderId == bytes16(0) ||
             params.createdBy == bytes16(0) ||
             params.marketId == bytes16(0) ||
-            params.energySourcePreference > ENERGY_TYPE_BATTERY ||
-            params.energyType > ENERGY_TYPE_BATTERY
+            params.energy == 0 ||
+            params.energySourceMask >= (1 << ENERGY_TYPE_GREY) ||
+            params.energyType > ENERGY_TYPE_GREY
         ) {
             revert InvalidOrderParams();
         }
 
-        if (!marketController.isMarketOpen(params.marketId)) {
+        (bool isOpen, uint64 deliveryStartTime) = marketController
+            .getMarketTradingInfo(params.marketId);
+        if (!isOpen) {
             revert MarketClosed();
         }
 
@@ -111,6 +116,17 @@ contract OrderRegistry is Initializable, AccessControlUpgradeable {
             revert Unauthorized();
         }
 
+        if (params.timeSlot != deliveryStartTime) {
+            revert DeliverySlotMismatch();
+        }
+
+        // Unranked owner pseudonyms arrive sorted, so validation is linear.
+        bytes16 previous;
+        for (uint256 i; i < params.preferredTradingPartners.length; ++i) {
+            bytes16 partner = params.preferredTradingPartners[i];
+            if (partner <= previous) revert InvalidOrderParams();
+            previous = partner;
+        }
         _storeOrder(params);
     }
 
@@ -130,10 +146,10 @@ contract OrderRegistry is Initializable, AccessControlUpgradeable {
             params.creationTime,
             params.energy,
             params.energyRate,
-            params.energySourcePreference,
+            params.energySourceMask,
             params.energyType,
             params.isBid,
-            params.preferredTradingPartner,
+            params.preferredTradingPartners,
             params.preferredEnergyRate
         );
     }

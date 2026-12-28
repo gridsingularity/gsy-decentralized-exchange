@@ -1,11 +1,5 @@
 use super::PayAsBid;
-use crate::models::{BidOfferMatch, MatchingData, Order};
-
-impl MatchingData {
-    fn match_standard(&self, bids: Vec<Order>, offers: Vec<Order>) -> Vec<BidOfferMatch> {
-        self.match_standard_at_clearing_point(bids, offers, None)
-    }
-}
+use crate::models::{BidOfferMatch, MatchingData};
 
 impl PayAsBid for MatchingData {
     type Output = BidOfferMatch;
@@ -14,7 +8,7 @@ impl PayAsBid for MatchingData {
         let bids = self.bids().to_vec();
         let offers = self.offers().to_vec();
         let (mut matches, remaining_bids, remaining_offers) = self.match_preferences(bids, offers);
-        matches.extend(self.match_standard(remaining_bids, remaining_offers));
+        matches.extend(self.match_standard(remaining_bids, remaining_offers, None));
         matches
     }
 }
@@ -22,7 +16,7 @@ impl PayAsBid for MatchingData {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::models::Requirements;
+    use crate::models::{Order, Requirements};
     use primitives::db_api_schema::orders::{OrderEnum, OrderStatus};
     use uuid::Uuid;
 
@@ -33,7 +27,7 @@ mod tests {
             status: OrderStatus::Submitted,
             market_id: "0x00000000000000000000000000000001".to_string(),
             time_slot: 1_000,
-            creation_time: 900,
+            book_position: 900,
             energy,
             energy_rate,
             created_by: format!("actor-{id}"),
@@ -69,8 +63,8 @@ mod tests {
         let mut offer = order("offer", OrderEnum::Offer, 100, 45);
         offer.created_by = "0xbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb".to_string();
         bid.requirements = Some(Requirements {
-            trading_partner_id: Some(offer.created_by.clone()),
-            energy_type: None,
+            trading_partner_ids: vec![offer.created_by.clone()],
+            energy_sources: vec![],
             preferred_energy_rate: Some(45),
         });
         let mut data =
@@ -94,8 +88,8 @@ mod tests {
                 let mut bid = order("bid", OrderEnum::Bid, bid_energy, 50);
                 let offer = order("offer", OrderEnum::Offer, offer_energy, 45);
                 bid.requirements = Some(Requirements {
-                    trading_partner_id: Some(offer.created_by.clone()),
-                    energy_type: None,
+                    trading_partner_ids: vec![offer.created_by.clone()],
+                    energy_sources: vec![],
                     preferred_energy_rate: Some(45),
                 });
                 let mut data = MatchingData::new(
@@ -138,8 +132,8 @@ mod tests {
         let mut offer = order("offer", OrderEnum::Offer, 100, 40);
         offer.created_by = "0xbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb".to_string();
         bid.requirements = Some(Requirements {
-            trading_partner_id: Some(offer.created_by.clone()),
-            energy_type: None,
+            trading_partner_ids: vec![offer.created_by.clone()],
+            energy_sources: vec![],
             preferred_energy_rate: Some(35),
         });
         let mut data =

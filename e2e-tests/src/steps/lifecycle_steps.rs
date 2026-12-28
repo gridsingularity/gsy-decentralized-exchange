@@ -17,7 +17,7 @@ use tokio::time::{sleep, timeout};
 abigen!(
     CancellableOrderRegistry,
     r#"[
-        struct OrderParams { bytes16 orderId; bytes16 createdBy; bytes16 marketId; uint64 timeSlot; uint64 creationTime; uint64 energy; uint64 energyRate; uint8 energySourcePreference; uint8 energyType; bool isBid; bytes16 preferredTradingPartner; uint64 preferredEnergyRate; }
+        struct OrderParams { bytes16 orderId; bytes16 createdBy; bytes16 marketId; uint64 timeSlot; uint64 creationTime; uint64 energy; uint64 energyRate; uint8 energySourceMask; uint8 energyType; bool isBid; bytes16[] preferredTradingPartners; uint64 preferredEnergyRate; }
         function getOrder(bytes16 orderId) view returns (OrderParams)
         function placeOrder(OrderParams params)
         function cancelOrder(OrderParams params)
@@ -101,10 +101,10 @@ async fn verify_cancellation(world: &mut MyWorld) {
         creation_time: params.4,
         energy: params.5,
         energy_rate: params.6,
-        energy_source_preference: params.7,
+        energy_source_mask: params.7,
         energy_type: params.8,
         is_bid: params.9,
-        preferred_trading_partner: params.10,
+        preferred_trading_partners: params.10,
         preferred_energy_rate: params.11,
     };
     // A participant cannot bypass validation by calling the registry directly.
@@ -147,7 +147,7 @@ pub(crate) async fn trade_status_timestamp(
         TradeMatchingContract::new(world.trade_matching_address, world.provider.clone());
     let topic = indexed_bytes16_topic(uuid_v4_to_bytes16(&trade.trade_uuid).unwrap());
     let block_hash = match status {
-        TradeStatus::Settled => panic!("The Settled status transition is not implemented"),
+        TradeStatus::Adjusted | TradeStatus::Settled => panic!("No on-chain event for {status:?}"),
         TradeStatus::Executed => return delivery_verification_timestamp(world, trade).await,
         TradeStatus::Matched => {
             let events = trade_matching
@@ -168,7 +168,7 @@ pub(crate) async fn trade_status_timestamp(
                 .query_with_meta()
                 .await
                 .unwrap();
-            // Both parties can be penalized; the first penalty sets the terminal status.
+            // Both parties can be penalized; the first penalty sets the status.
             events
                 .iter()
                 .filter(|(event, _)| event.penalty_energy > 0)

@@ -17,8 +17,10 @@ pub enum TradeStatus {
     /// The trade has been processed in the Settlement market.
     // TODO: implement this transition after Settlement market processing.
     Settled,
-    /// A delivery penalty was recorded. This status is terminal.
+    /// A delivery penalty was recorded.
     Penalized,
+    /// All trade adjustments were recorded. No service produces this transition yet.
+    Adjusted,
 }
 
 #[derive(Serialize, Deserialize, Debug, Clone, PartialEq)]

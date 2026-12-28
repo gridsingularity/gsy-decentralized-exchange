@@ -17,7 +17,7 @@ Feature: Events over EWDS
     And the DEX service accounts are authorized
     When the Market Orchestrator opens the Spot market for the current delivery slot
     And forecasts of 10 energy are submitted
-    And a bid by "alice" and an offer by "bob" are published on EWDS
+    And a bid by "alice" preferring "charlie" and "bob" for hydro or PV and a PV offer by "bob" are published on EWDS
     Then the matching engine matches the bid and offer on-chain
     And the trade has "alice" as buyer and "bob" as seller
     And the trade is Matched before delivery verification

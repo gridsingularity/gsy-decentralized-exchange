@@ -14,12 +14,8 @@ fn normalize_imported_order(mut order: DbOrderSchema) -> Result<DbOrderSchema> {
     order.order_id = normalize_uuid(&order.order_id).context("Invalid orderId")?;
     order.market_id = normalize_uuid(&order.market_id)?;
     order.created_by = validate_offchain_actor_id(&order.created_by).context("Invalid createdBy")?;
-    if let Some(partner) = order
-        .requirements
-        .as_mut()
-        .and_then(|requirements| requirements.trading_partner_id.as_mut())
-    {
-        *partner = validate_offchain_actor_id(partner).context("Invalid preferredTradingPartner")?;
+    if let Some(req) = &order.requirements {
+        req.validate()?;
     }
     Ok(order)
 }
