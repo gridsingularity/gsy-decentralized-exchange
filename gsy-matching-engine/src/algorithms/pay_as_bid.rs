@@ -1,11 +1,5 @@
 use super::PayAsBid;
-use crate::models::{BidOfferMatch, MatchingData, Order};
-
-impl MatchingData {
-    fn match_standard(&self, bids: Vec<Order>, offers: Vec<Order>) -> Vec<BidOfferMatch> {
-        self.match_standard_at_clearing_point(bids, offers, None)
-    }
-}
+use crate::models::{BidOfferMatch, MatchingData};
 
 impl PayAsBid for MatchingData {
     type Output = BidOfferMatch;
@@ -14,7 +8,7 @@ impl PayAsBid for MatchingData {
         let bids = self.bids().to_vec();
         let offers = self.offers().to_vec();
         let (mut matches, remaining_bids, remaining_offers) = self.match_preferences(bids, offers);
-        matches.extend(self.match_standard(remaining_bids, remaining_offers));
+        matches.extend(self.match_standard(remaining_bids, remaining_offers, None));
         matches
     }
 }
@@ -22,7 +16,7 @@ impl PayAsBid for MatchingData {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::models::Requirements;
+    use crate::models::{Order, Requirements};
     use primitives::db_api_schema::orders::{OrderEnum, OrderStatus};
     use uuid::Uuid;
 

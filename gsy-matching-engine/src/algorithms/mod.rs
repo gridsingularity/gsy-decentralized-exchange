@@ -48,12 +48,6 @@ impl MatchOrders for MatchingAlgorithm {
     }
 }
 
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
-struct ClearingPoint {
-    traded_energy: u64,
-    clearing_price: u64,
-}
-
 impl MatchingData {
     fn match_preferences(
         &self,
@@ -106,57 +100,50 @@ impl MatchingData {
         (matches, remaining_bids, remaining_offers)
     }
 
-    fn match_standard_at_clearing_point(
+    fn match_standard(
         &self,
         mut bids: Vec<Order>,
         mut offers: Vec<Order>,
-        clearing_point: Option<ClearingPoint>,
+        pricing: Option<PayAsClearPricing>,
     ) -> Vec<BidOfferMatch> {
         let mut matches = Vec::new();
-        let mut remaining_clearing_energy = clearing_point
-            .map(|point| point.traded_energy)
-            .unwrap_or(u64::MAX);
+        let mut min_accepted_bid = u64::MAX;
 
         bids.sort_by(|left, right| right.energy_rate.cmp(&left.energy_rate));
         offers.sort_by(|left, right| left.energy_rate.cmp(&right.energy_rate));
 
         for offer in &mut offers {
+            // Skipping a self-trade can leave a higher bid for a later offer.
+            // A uniform price must still respect every bid already filled.
+            if pricing.is_some() && offer.energy_rate > min_accepted_bid {
+                break;
+            }
             for bid in &mut bids {
-                if remaining_clearing_energy == 0 {
-                    return matches;
+                if offer.energy == 0 || offer.energy_rate > bid.energy_rate {
+                    break;
                 }
-
-                if offer.created_by == bid.created_by || offer.energy_rate > bid.energy_rate {
+                if bid.energy == 0 || offer.created_by == bid.created_by {
                     continue;
                 }
 
-                if let Some(point) = clearing_point {
-                    if bid.energy_rate < point.clearing_price
-                        || offer.energy_rate > point.clearing_price
-                    {
-                        continue;
-                    }
-                }
-
-                if offer.energy == 0 || bid.energy == 0 {
-                    continue;
-                }
-
-                let selected_energy = offer.energy.min(bid.energy).min(remaining_clearing_energy);
-                remaining_clearing_energy -= selected_energy;
-                let rate = clearing_point
-                    .map(|point| point.clearing_price)
-                    .unwrap_or(bid.energy_rate);
+                min_accepted_bid = min_accepted_bid.min(bid.energy_rate);
                 matches.push(fill_order_pair(
                     bid,
                     offer,
-                    selected_energy,
-                    rate,
+                    offer.energy.min(bid.energy),
+                    bid.energy_rate,
                     MatchType::Standard,
                 ));
             }
         }
 
+        if let (Some(pricing), Some(last)) = (pricing, matches.last()) {
+            let price =
+                pricing.clearing_price(&bids, &offers, last.offer.energy_rate, min_accepted_bid);
+            for trade in &mut matches {
+                trade.energy_rate = price;
+            }
+        }
         matches
     }
 }
