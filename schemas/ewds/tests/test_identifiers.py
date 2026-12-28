@@ -166,11 +166,12 @@ class IdentifierSchemas(unittest.TestCase):
         del payload["preferredTradingPartner"]
         check.validate(payload)
         for key, values in [("preferredTradingPartner", ["Owner", "owner"]),
-                            ("energySourcePreference", ["PV", "HYDRO"])]:
+                            ("energySourcePreference", ["PV", "GREY"])]:
             check.validate({**payload, key: []})
             check.validate({**payload, key: values})
             for invalid in [None, values[0], [values[0], values[0]]]:
                 self.assertFalse(check.is_valid({**payload, key: invalid}))
+        check.validate({**payload, "energyType": "GREY"})
         self.assertFalse(check.is_valid({**payload, "energySourcePreference": ["NONE"]}))
 
     def test_query_market_identifiers(self):

@@ -208,14 +208,14 @@ describe("TradeMatching", function () {
   }
 
   for (const [partnerFilter, source, eligible] of [
-    ["includes", 3, true], ["none", 2, true], ["includes", 1, false],
+    ["includes", 3, true], ["none", 2, true], ["includes", 6, true], ["includes", 1, false],
     ["excludes", 3, false], ["none", 0, false],
   ] as const) {
     it('Should combine the buyer source mask with the partner set: ' + partnerFilter + '/' + source, async function () {
       const { tradeMatching, registry, buyer, seller, operator, bid, offer, standardMatch } = await loadFixture(deployMatchingFixture);
       const other = bytes16Id("other-owner");
       const partners = partnerFilter === "none" ? [] : partnerFilter === "includes" ? [other, offer.createdBy].sort() : [other];
-      const b = { ...bid, preferredTradingPartners: partners, energySourceMask: 2 | 4 }; // PV or hydro
+      const b = { ...bid, preferredTradingPartners: partners, energySourceMask: 2 | 4 | 32 }; // PV, hydro or grey
       const o = { ...offer, energyType: source };
       await registry.connect(buyer).placeOrder(b);
       await registry.connect(seller).placeOrder(o);

@@ -457,6 +457,7 @@ fn completed_and_unmeasured_trades_remain_in_the_allocation_baseline() {
     for (status, measured, first_cost, remaining_cost) in [
         (TradeStatus::Executed, 10.0, 0, 0),
         (TradeStatus::Settled, 10.0, 0, 0),
+        (TradeStatus::Adjusted, 10.0, 0, 0),
         (TradeStatus::Penalized, 12.0, 800, 1200),
     ] {
         let mut trades = [
