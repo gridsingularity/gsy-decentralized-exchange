@@ -99,6 +99,7 @@ contract OrderRegistry is Initializable, AccessControlUpgradeable {
             params.orderId == bytes16(0) ||
             params.createdBy == bytes16(0) ||
             params.marketId == bytes16(0) ||
+            params.energy == 0 ||
             params.energySourceMask >= (1 << ENERGY_TYPE_GREY) ||
             params.energyType > ENERGY_TYPE_GREY
         ) {

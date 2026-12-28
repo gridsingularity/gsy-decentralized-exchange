@@ -162,33 +162,19 @@ async fn test_create_input_orders_skips_if_facility_does_not_exist() {
 
 #[tokio::test]
 #[serial_test::serial]
-async fn test_create_input_orders_skips_zero_energy_forecasts() {
+async fn skips_zero_and_subprecision_forecasts_but_keeps_one_unit() {
     let _facilities_server = setup_facilities_mock().await;
 
-    let market = test_market();
     let forecasts = vec![
-        ForecastSchema {
-            facility_id: "area1".to_string(),
-            creation_time: epoch_to_datetime(1).unwrap(),
-            time_slot: epoch_to_datetime(456_456).unwrap(),
-            energy_kwh: 0.0,
-            community_uuid: "community1".to_string(),
-            confidence: 0.9,
-        },
-        ForecastSchema {
-            facility_id: "area2".to_string(),
-            creation_time: epoch_to_datetime(1).unwrap(),
-            time_slot: epoch_to_datetime(456_456).unwrap(),
-            energy_kwh: -2.0,
-            community_uuid: "community1".to_string(),
-            confidence: 0.9,
-        },
+        forecast("area1", 0.0),
+        forecast("area1", 0.00001),
+        forecast("area2", -0.00001),
+        forecast("area2", -0.0001),
     ];
 
-    let orders = create_input_orders(forecasts, market)
-        .await
-        .expect("create_input_orders failed");
+    let orders = create_input_orders(forecasts, test_market()).await.unwrap();
     assert_eq!(orders.len(), 1);
+    assert_eq!(orders[0].5, 1);
     assert!(!orders[0].9);
 }
 
@@ -409,12 +395,14 @@ async fn forecast_validation_and_rejection_notifications_work_over_ewds() {
                             {"facility_id": "missing-facility", "market_id": test_market().market_id},
                             {"facility_id": "area1", "market_id": test_market().market_id},
                             {"facility_id": "area2", "market_id": test_market().market_id},
+                            {"facility_id": "area2", "market_id": test_market().market_id},
                         ]));
                         json!([
                             {"facility_id": "missing-facility", "market_id": test_market().market_id,
                                 "eligible": false, "reason": "unknown_facility"},
                             {"facility_id": "area1", "market_id": test_market().market_id,
                                 "eligible": false, "reason": "site_not_in_community"},
+                            {"facility_id": "area2", "market_id": test_market().market_id, "eligible": true},
                             {"facility_id": "area2", "market_id": test_market().market_id, "eligible": true},
                         ])
                     }
@@ -441,6 +429,7 @@ async fn forecast_validation_and_rejection_notifications_work_over_ewds() {
         vec![
             forecast("missing-facility", 5.0),
             forecast("area1", -2.0),
+            forecast("area2", 0.00001),
             forecast("area2", -3.0),
         ],
         test_market(),
@@ -472,7 +461,10 @@ async fn forecast_validation_and_rejection_notifications_work_over_ewds() {
         .filter(|payload| payload["eventType"] == "orderStatus.event")
         .collect();
     // An unknown facility has no owner identity to include in an order notification.
-    assert_eq!(notifications.len(), 1);
+    assert_eq!(notifications.len(), 2);
+    let tiny = &notifications[1]["data"][0];
+    assert_eq!(tiny["quantity"], 0.00001);
+    assert_eq!(tiny["rejectReason"], "quantity_below_precision");
     let order = &notifications[0]["data"][0];
     assert_eq!(order["createdBy"], "owner-1");
     assert_eq!(order["marketId"], test_market().market_id);

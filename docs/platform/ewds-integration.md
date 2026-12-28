@@ -413,7 +413,7 @@ returns (`int.order.event.v2.json`):
 | `marketId` | The market's UUIDv4 ID, e.g. from `markets.query`. The contract still checks that the market is open. |
 | `createdBy` | The original off-chain owner ID. The subscriber resolves its facility and validates that facility's market participation before deriving the owner's keyed hash locally. It is not the facility ID or service wallet. This deployment guarantees one facility per owner. |
 | `orderStatus` | Must be `submitted`. |
-| `quantity` | Greater than 0, in kWh. |
+| `quantity` | Positive kWh. The client rejects an order with `quantity_below_precision` if rounding to the nearest 0.0001 kWh gives zero. Other orders in the batch can still be placed. |
 | `priceLimit` | 0 or more, in EUR/kWh. |
 | `preferredTradingPartner` | Unranked list of registered off-chain owners with facilities, hashed locally for the contract. Partner market eligibility is not checked. Stored in requirements for both bids and offers. |
 | `updatedAt`, `rejectReason` | Ignored. |

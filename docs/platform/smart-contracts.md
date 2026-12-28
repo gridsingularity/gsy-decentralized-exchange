@@ -143,6 +143,7 @@ Purpose:
 Purpose:
 
 - Records order lifecycle commitments keyed by Intelligent Order UUID.
+- Rejects zero `energy` with `InvalidOrderParams`. A zero `energyRate` is allowed.
 - Requires an open market and an order `timeSlot` equal to its `deliveryStartTime`.
   A different slot reverts with `DeliverySlotMismatch`.
 - Requires `COMMUNITY_CLIENT_ROLE` for placement and cancellation. The admin can

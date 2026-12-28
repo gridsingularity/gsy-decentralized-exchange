@@ -1,5 +1,5 @@
 use crate::node_connector::orders::{
-    EvmOrderParamsTuple, OrderRegistryContract, OrderRegistryContractErrors,
+    validate_order_quantity, EvmOrderParamsTuple, OrderRegistryContract, OrderRegistryContractErrors,
 };
 use crate::time_utils::get_current_timestamp_in_secs;
 use anyhow::{anyhow, bail, Context, Error, Result};
@@ -348,7 +348,7 @@ impl OrderEventHandler {
                 .map_err(invalid_event)
                 .with_context(|| format!("invalid order {} at index {}", order_id, index))?;
             // Keep the submitted IDs so a rejection can echo the original order to FOS.
-            params.push((submission, Ok(order)));
+            params.push((submission, validate_order_quantity(order)));
         }
 
         // Place eligible copies first so duplicate IDs cannot be rejected then submitted.

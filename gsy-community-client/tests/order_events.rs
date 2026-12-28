@@ -437,6 +437,37 @@ async fn places_a_bid_and_an_offer_with_their_contract_params() {
 }
 
 #[tokio::test]
+async fn rejects_only_orders_that_round_to_zero_and_allows_corrected_resubmission() {
+    let chain = deploy_mock_order_registry().await;
+    let server = mock_id_service().await;
+    let handler = handler(&chain, &server).await;
+    let mut tiny = bid();
+    tiny["quantity"] = json!(0.00001);
+    let mut valid = offer();
+    valid["quantity"] = json!(0.00005);
+    valid["priceLimit"] = json!(0.0);
+
+    handler
+        .handle(event("mixed", vec![tiny.clone(), valid]))
+        .await
+        .unwrap();
+    let orders = placed_orders(&chain).await;
+    assert_eq!(orders.len(), 1);
+    assert_eq!(orders[0].order_id, bytes16(OFFER_ID));
+    assert_eq!((orders[0].energy, orders[0].energy_rate), (1, 0));
+    let rejections = rejection_events(&server).await;
+    assert_eq!(rejections.len(), 1);
+    assert_rejection(&rejections[0], tiny.clone(), "quantity_below_precision");
+
+    tiny["quantity"] = json!(0.0001);
+    handler.handle(event("corrected", vec![tiny])).await.unwrap();
+    let orders = placed_orders(&chain).await;
+    assert_eq!(orders[1].order_id, bytes16(BID_ID));
+    assert_eq!(orders[1].energy, 1);
+    assert_eq!(rejection_events(&server).await.len(), 1);
+}
+
+#[tokio::test]
 async fn uuid_shaped_parties_preserve_case_and_rejections_echo_original_ids() {
     let chain = deploy_mock_order_registry().await;
     let server = mock_id_service().await;
