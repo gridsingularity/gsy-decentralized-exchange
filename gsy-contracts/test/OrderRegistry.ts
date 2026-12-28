@@ -35,7 +35,7 @@ describe("OrderRegistry", function () {
     const marketId = bytes16Id("market-1");
     const ORCHESTRATOR_ROLE = await controller.ORCHESTRATOR_ROLE();
     await controller.grantRole(ORCHESTRATOR_ROLE, admin.address);
-    await createOpenMarket(controller, marketId);
+    const market = await createOpenMarket(controller, marketId);
 
     await actorRegistry.registerActor(actorId, actorWallet.address);
     await actorRegistry.connect(actorWallet).setProxy(actorId, proxy.address, true);
@@ -46,7 +46,7 @@ describe("OrderRegistry", function () {
       orderId: bytes16Id("order-1"),
       createdBy: actorId,
       marketId: marketId,
-      timeSlot: 1000,
+      timeSlot: market.deliveryStartTime,
       creationTime: 900,
       energy: 100,
       energyRate: 50,
@@ -115,6 +115,20 @@ describe("OrderRegistry", function () {
     }
   });
 
+  for (const isBid of [true, false]) {
+    it(`Should require the exact market delivery start for each ${isBid ? "bid" : "offer"}`, async function () {
+      const { registry, communityClient, baseOrder } = await loadFixture(deployRegistryFixture);
+      const order = { ...baseOrder, isBid };
+      const client = registry.connect(communityClient);
+      for (const offset of [-1, 1, 3600]) {
+        await expect(client.placeOrder({ ...order, timeSlot: order.timeSlot + offset }))
+          .to.be.revertedWithCustomError(registry, "DeliverySlotMismatch");
+      }
+      expect(await registry.getStatus(order.orderId)).to.equal(0);
+      await expect(client.placeOrder(order)).to.emit(registry, "OrderPlaced");
+    });
+  }
+
   it("Should revert if market is closed", async function () {
     const { registry, controller, communityClient, baseOrder, marketId } =
       await loadFixture(deployRegistryFixture);
@@ -176,20 +190,16 @@ describe("OrderRegistry", function () {
   it("Should authorize multiple clients and revoke each independently", async function () {
     const { registry, controller, communityClient, other, COMMUNITY_CLIENT_ROLE, baseOrder } =
       await loadFixture(deployRegistryFixture);
+    const secondMarket = await createOpenMarket(controller, bytes16Id("second-market"), {
+      communityId: bytes16Id("second-community"),
+    });
     const secondOrder = {
       ...baseOrder,
       orderId: bytes16Id("second-order"),
       createdBy: bytes16Id("second-owner"),
-      marketId: bytes16Id("second-market"),
+      marketId: secondMarket.marketId,
+      timeSlot: secondMarket.deliveryStartTime,
     };
-    const now = await time.latest();
-    await controller.createMarkets([
-      newMarket(secondOrder.marketId, {
-        communityId: bytes16Id("second-community"),
-        openingTime: now,
-        closingTime: now + OPEN_MARKET_DURATION,
-      }),
-    ]);
     await registry.grantRole(COMMUNITY_CLIENT_ROLE, other.address);
     await registry.connect(communityClient).placeOrder(baseOrder);
     await registry.connect(other).placeOrder(secondOrder);
@@ -246,12 +256,22 @@ describe("OrderRegistry", function () {
   it("Should expire only open orders in the closed market, not at delivery time", async function () {
     const { registry, controller, communityClient, baseOrder, marketId } =
       await loadFixture(deployRegistryFixture);
-    const otherOrder = { ...baseOrder, orderId: bytes16Id("other-order"), marketId: bytes16Id("other-market") };
-    await controller.createMarkets([newMarket(otherOrder.marketId, { openingTime: await time.latest(), closingTime: (await time.latest()) + 2 * OPEN_MARKET_DURATION })]);
+    const now = await time.latest();
+    const otherMarket = await createOpenMarket(controller, bytes16Id("other-market"), {
+      closingTime: now + 2 * OPEN_MARKET_DURATION,
+      deliveryStartTime: now,
+      deliveryEndTime: now + 900,
+    });
+    const otherOrder = {
+      ...baseOrder,
+      orderId: bytes16Id("other-order"),
+      marketId: otherMarket.marketId,
+      timeSlot: otherMarket.deliveryStartTime,
+    };
     await registry.connect(communityClient).placeOrder(baseOrder);
     await registry.connect(communityClient).placeOrder(otherOrder);
-    expect((await ethers.provider.getBlock("latest"))!.timestamp).to.be.greaterThan(baseOrder.timeSlot);
-    expect(await registry.getStatus(baseOrder.orderId)).to.equal(1); // Open
+    expect(await time.latest()).to.be.greaterThan(otherOrder.timeSlot);
+    expect(await registry.getStatus(otherOrder.orderId)).to.equal(1); // Open
 
     await time.increase(OPEN_MARKET_DURATION);
     expect(await registry.getStatus(baseOrder.orderId)).to.equal(4); // Expired
@@ -280,9 +300,12 @@ describe("OrderRegistry", function () {
     const newOrder = { ...baseOrder, orderId: bytes16Id("new-order") };
     await expect(registry.connect(communityClient).placeOrder(newOrder))
       .to.be.revertedWithCustomError(registry, "MarketClosed");
-    const newMarketId = bytes16Id("new-market");
-    await createOpenMarket(controller, newMarketId);
-    await registry.connect(communityClient).placeOrder({ ...newOrder, marketId: newMarketId });
+    const market = await createOpenMarket(controller, bytes16Id("new-market"));
+    await registry.connect(communityClient).placeOrder({
+      ...newOrder,
+      marketId: market.marketId,
+      timeSlot: market.deliveryStartTime,
+    });
     expect(await registry.getStatus(newOrder.orderId)).to.equal(1);
   });
 

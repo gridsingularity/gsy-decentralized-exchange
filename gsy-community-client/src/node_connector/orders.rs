@@ -148,6 +148,7 @@ abigen!(
             "outputs": [{"name": "", "type": "bool"}]
         },
         {"type": "error", "name": "MarketClosed", "inputs": []},
+        {"type": "error", "name": "DeliverySlotMismatch", "inputs": []},
         {"type": "error", "name": "Unauthorized", "inputs": []},
         {"type": "error", "name": "InvalidOrderParams", "inputs": []},
         {"type": "error", "name": "OrderNotOpen", "inputs": []},

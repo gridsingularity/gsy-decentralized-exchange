@@ -429,11 +429,14 @@ Handling rules:
   Eligible orders continue; no forward ID-service requests are needed.
 - Validation-service errors and incomplete/inconsistent responses fail the event
   without submission or rejection notifications and remain retryable.
+- `timeSlot` must equal the market's delivery start, not just fall within its
+  delivery window. The client rejects nonzero fractional seconds with
+  `DeliverySlotMismatch` rather than truncating them for the contract.
 - The orders are then sent one at a time. The community client waits for
   each mined receipt and requires status `1` before confirming placement:
   - An order whose ID is already on-chain (`getStatus`) is skipped.
-  - An order the contract would reject (`MarketClosed`, `Unauthorized`,
-    `InvalidOrderParams`, `OrderAlreadyExists`) is caught when the node
+  - An order the contract would reject (`MarketClosed`, `DeliverySlotMismatch`,
+    `Unauthorized`, `InvalidOrderParams`, `OrderAlreadyExists`) is caught when the node
     estimates gas. It is logged with `eventId`, `orderId` and the reason and
     not sent, and the remaining orders are still sent.
   - A revert that only happens in the mined transaction, e.g. because the

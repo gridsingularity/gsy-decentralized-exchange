@@ -127,9 +127,10 @@ Purpose:
 - Views: `getMarketIds(MarketKey[])`, where `MarketKey` contains `bytes16 communityId`,
   `uint8 marketType` and `uint64 deliveryStartTime`, returns existing chain IDs or
   zero for absent tuples in request order. The orchestrator queries up to 500
-  keys per call. `marketsExist(bytes16[])` remains available for known IDs,
-  `isMarketOpen(bytes16)` is used by `OrderRegistry`, and
-  `getMatchingAlgorithm(bytes16)` is used by `TradeMatching` to decide whether
+  keys per call. `marketsExist(bytes16[])` remains available for known IDs.
+  `OrderRegistry` uses `getMarketTradingInfo(bytes16)` for placement and
+  `isMarketOpen(bytes16)` for expiry.
+  `TradeMatching` uses `getMatchingAlgorithm(bytes16)` to decide whether
   a match batch must be uniformly priced (a missing market reports `PayAsBid`).
   The full record is read from `NewMarketCreated` or from
   off-chain storage; there is no record getter.
@@ -142,7 +143,8 @@ Purpose:
 Purpose:
 
 - Records order lifecycle commitments keyed by Intelligent Order UUID.
-- Validates market openness before order acceptance.
+- Requires an open market and an order `timeSlot` equal to its `deliveryStartTime`.
+  A different slot reverts with `DeliverySlotMismatch`.
 - Requires `COMMUNITY_CLIENT_ROLE` for placement and cancellation. The admin can
   grant/revoke the role for multiple service wallets; actor registration or proxy
   delegation alone does not authorize either action.

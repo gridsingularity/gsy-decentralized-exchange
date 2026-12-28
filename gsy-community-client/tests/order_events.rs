@@ -61,6 +61,7 @@ const MOCK_ORDER_REGISTRY: &str = r#"
         }
 
         error MarketClosed();
+        error DeliverySlotMismatch();
         error OrderAlreadyExists();
         error Unauthorized();
 
@@ -77,6 +78,7 @@ const MOCK_ORDER_REGISTRY: &str = r#"
         function placeOrder(OrderParams calldata params) external {
             if (!authorized) revert Unauthorized();
             if (params.marketId == closedMarketId) revert MarketClosed();
+            if (params.timeSlot != 1_790_762_400) revert DeliverySlotMismatch();
             if (orderStatus[params.orderId] != 0) revert OrderAlreadyExists();
             orderStatus[params.orderId] = 1;
             placed.push(params);
@@ -1081,17 +1083,30 @@ fn subscriber_requires_a_valid_actor_hash_key_at_startup() {
 }
 
 #[tokio::test]
-async fn places_the_other_orders_when_the_contract_rejects_one() {
+async fn places_valid_orders_alongside_closed_market_and_wrong_slot_rejections() {
     let chain = deploy_mock_order_registry().await;
     let id_service = mock_id_service().await;
     let mut bid_in_closed_market = bid();
     bid_in_closed_market["marketId"] = json!(CLOSED_MARKET);
+    let mut wrong_slot = bid();
+    wrong_slot["orderId"] = json!(uuid::Uuid::new_v4().to_string());
+    wrong_slot["timeSlot"] = json!("2026-09-30T11:00:00Z");
+    let mut fractional_slot = bid();
+    fractional_slot["orderId"] = json!(uuid::Uuid::new_v4().to_string());
+    fractional_slot["timeSlot"] = json!("2026-09-30T10:00:00.000001Z");
+    let mut valid = offer();
+    valid["timeSlot"] = json!("2026-09-30T12:00:00.000+02:00");
 
     handler(&chain, &id_service)
         .await
         .handle(event(
             "event-1",
-            vec![bid_in_closed_market.clone(), offer()],
+            vec![
+                bid_in_closed_market.clone(),
+                wrong_slot.clone(),
+                fractional_slot.clone(),
+                valid,
+            ],
         ))
         .await
         .unwrap();
@@ -1102,11 +1117,13 @@ async fn places_the_other_orders_when_the_contract_rejects_one() {
         .map(|order| order.order_id)
         .collect::<Vec<_>>();
     assert_eq!(order_ids, vec![bytes16(OFFER_ID)]);
-    // The rejected order was never sent.
+    // Only the valid order was sent.
     assert_eq!(sent_transactions(&chain).await, 2 + 1);
     let notifications = rejection_events(&id_service).await;
-    assert_eq!(notifications.len(), 1);
+    assert_eq!(notifications.len(), 3);
     assert_rejection(&notifications[0], bid_in_closed_market, "MarketClosed");
+    assert_rejection(&notifications[1], wrong_slot, "DeliverySlotMismatch");
+    assert_rejection(&notifications[2], fractional_slot, "DeliverySlotMismatch");
 }
 
 #[tokio::test]
